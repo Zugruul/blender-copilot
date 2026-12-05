@@ -35,9 +35,9 @@ Sources: [Blender gpu module docs 4.2](https://docs.blender.org/api/4.2/gpu.html
 
 ### A.4 System 1 / LLM split
 
-- **System 1 (Rust core):** normalize the question (lowercase, strip punctuation), score keywords and synonyms per intent, check the mode precondition (for example extrude needs `EDIT_MESH`). A confident hit returns keys, short steps and a highlight target. A hit with a wrong mode returns "first press Tab to enter Edit Mode". An embedding router is a later step; ~20 intents do not need it.
-- **LLM fallback:** called when no intent passes the score threshold. The prompt holds a short system message ("Blender 4.x tutor; short steps; name the editor, tab and key; end with a JSON line `{"highlight": …}`"), the context snapshot (~150 tokens) and the question.
-- **Highlight contract:** both paths return the same `Highlight` value: `Key{keys}`, `ViewportPoint{object}`, `PropertiesTab{tab}`, `Editor{area_type}` or `None`.
+- **System 1 (Rust core):** normalize the question (lowercase, strip punctuation), score keywords and synonyms per intent, check the mode precondition (for example extrude needs `EDIT_MESH`). A confident hit returns keys, short steps and a highlight target. The router answers only when exactly one intent matches (a match inside a longer phrase of another intent does not count) and no target word such as view, camera or modifier lies outside the matched phrase; otherwise the LLM answers. A hit with a wrong mode returns "first press Tab to enter Edit Mode" for a mesh, or "select a mesh object first" without one; mesh tools in other edit modes go to the LLM. An embedding router is a later step; ~20 intents do not need it.
+- **LLM fallback:** called when the router gives no single confident intent. The prompt holds a short system message ("Blender 4.x tutor; short steps; name the editor, tab and key; end with a JSON line `{"highlight": …}`"), the context snapshot (~150 tokens) and the question.
+- **Highlight contract:** both paths return the same `Highlight` value: `Key{keys}`, `ViewportPoint{keys}` (a ring at the selection centre plus a key label), `PropertiesTab{tab}`, `Editor{area_type}` or `None`.
 
 ### A.5 Latency and cost per question
 

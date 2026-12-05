@@ -11,7 +11,7 @@ API keys come from the environment only (for example XAI_API_KEY). Never commit 
 
 1. You type a question in the 3D Viewport sidebar (N) > **Copilot** tab.
 2. The addon sends the question and a context snapshot (mode, active object, selection, editor, Properties tab, last operator) to the core: one JSON line on stdin of the child process `copilot-cli serve --stdio`.
-3. The core's keyword router answers common questions (extrude, bevel, loop cut, modifiers and ~20 more) in under 1 ms, offline, at $0.
+3. The core's keyword router answers common questions (extrude, bevel, loop cut, modifiers and ~20 more) in under 1 ms, offline, at $0. It answers only when exactly one intent matches and the question names no other target (view, camera, modifier, ...); mixed questions go to the LLM.
 4. Other questions go to the xAI Responses API (`grok-4.3` by default). The panel shows the source, latency, tokens and cost of each answer.
 5. The addon shows where to act: a key label and a ring at the selection centre in the viewport, an outline of the Properties tab column, a status-bar hint, and a **Show me** button that switches the Properties tab. A ring on one tab is not possible: Blender's Python API gives no rectangle for one tab.
 
