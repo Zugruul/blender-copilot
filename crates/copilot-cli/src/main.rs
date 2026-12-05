@@ -15,9 +15,9 @@ use std::thread;
 use std::time::Instant;
 
 use copilot_core::context::ContextSnapshot;
-use copilot_core::llm::LlmClient;
+use copilot_core::llm::{KeySource, LlmClient};
 use copilot_core::protocol::{dispatch, elapsed_ms, llm_response, Dispatch, Response, Source};
-use copilot_core::router::Router;
+use copilot_core::session::Session;
 
 const USAGE: &str = "usage: copilot-cli serve --stdio | copilot-cli ask \"<question>\"";
 
@@ -45,7 +45,7 @@ fn write_line(out: &Mutex<io::Stdout>, response: &Response) -> io::Result<()> {
 }
 
 fn serve() -> ExitCode {
-    let router = Router::new();
+    let session = Session::new(KeySource::Env);
     let client = Arc::new(LlmClient::from_env());
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut workers = Vec::new();
@@ -54,19 +54,15 @@ fn serve() -> ExitCode {
         if line.trim().is_empty() {
             continue;
         }
-        let written = match dispatch(&router, &line) {
+        let written = match dispatch(&session, &line) {
             Dispatch::Reply(response) => write_line(&out, &response),
-            Dispatch::Llm {
-                id,
-                question,
-                context,
-            } => {
+            Dispatch::Llm(job) => {
                 let client = Arc::clone(&client);
                 let out = Arc::clone(&out);
                 workers.push(thread::spawn(move || {
                     let started = Instant::now();
-                    let result = client.ask(&question, &context);
-                    let response = llm_response(id, result, elapsed_ms(started));
+                    let result = client.ask(&job.question, &job.context);
+                    let response = llm_response(job.id, result, elapsed_ms(started));
                     // The addon may be gone; nothing to do then.
                     let _ = write_line(&out, &response);
                 }));
@@ -89,16 +85,12 @@ fn ask(question: &str) -> ExitCode {
         "v": 1, "id": 1, "type": "ask", "question": question,
         "context": ContextSnapshot::default(),
     });
-    let response = match dispatch(&Router::new(), &request.to_string()) {
+    let response = match dispatch(&Session::new(KeySource::Env), &request.to_string()) {
         Dispatch::Reply(response) => response,
-        Dispatch::Llm {
-            id,
-            question,
-            context,
-        } => {
+        Dispatch::Llm(job) => {
             let started = Instant::now();
-            let result = LlmClient::from_env().ask(&question, &context);
-            llm_response(id, result, elapsed_ms(started))
+            let result = LlmClient::from_env().ask(&job.question, &job.context);
+            llm_response(job.id, result, elapsed_ms(started))
         }
     };
     let out = Mutex::new(io::stdout());

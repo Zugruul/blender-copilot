@@ -20,6 +20,8 @@ pub enum CoreError {
     BadReply(String),
     /// A request line from the addon could not be read.
     BadRequest(String),
+    /// A request line names a protocol version newer than this core's.
+    BadVersion(u64),
 }
 
 impl CoreError {
@@ -32,6 +34,7 @@ impl CoreError {
             CoreError::Http { .. } => "http",
             CoreError::BadReply(_) => "bad_reply",
             CoreError::BadRequest(_) => "bad_request",
+            CoreError::BadVersion(_) => "bad_version",
         }
     }
 }
@@ -60,6 +63,11 @@ impl fmt::Display for CoreError {
             CoreError::Http { status } => write!(f, "xAI API error {status}"),
             CoreError::BadReply(detail) => write!(f, "The xAI reply could not be read: {detail}"),
             CoreError::BadRequest(detail) => write!(f, "Bad request: {detail}"),
+            CoreError::BadVersion(v) => write!(
+                f,
+                "The addon speaks protocol {v}, this core only up to {}: rebuild copilot-cli.",
+                crate::protocol::PROTOCOL_VERSION
+            ),
         }
     }
 }

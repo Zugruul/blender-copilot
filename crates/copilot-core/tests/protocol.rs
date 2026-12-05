@@ -4,9 +4,7 @@ use copilot_core::context::{ContextSnapshot, Mode};
 use copilot_core::error::CoreError;
 use copilot_core::highlight::Highlight;
 use copilot_core::llm::{KeySource, LlmAnswer};
-use copilot_core::protocol::{
-    dispatch, llm_response, Dispatch, MIN_PROTOCOL, PROTOCOL_VERSION,
-};
+use copilot_core::protocol::{dispatch, llm_response, Dispatch, MIN_PROTOCOL, PROTOCOL_VERSION};
 use copilot_core::session::Session;
 use serde_json::{json, Value};
 

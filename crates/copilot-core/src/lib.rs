@@ -17,5 +17,7 @@ pub mod context;
 pub mod error;
 pub mod highlight;
 pub mod llm;
+pub mod memory;
 pub mod protocol;
 pub mod router;
+pub mod session;

@@ -1,9 +1,18 @@
 //! The JSON-lines protocol between the Blender addon and the core.
 //!
-//! One UTF-8 JSON object per line. Requests:
-//! `{"v":1,"id":7,"type":"ask","question":"...","context":{...}}` and
-//! `{"type":"ping","id":1}`. Replies: `{"type":"answer",...}` and
-//! `{"type":"pong","version":"0.1.0","protocol":1}`.
+//! One UTF-8 JSON object per line. Requests (`v` is optional; a line without
+//! it, or with `v: 1`, is a protocol 1 line and is still answered):
+//!
+//! - `{"v":2,"id":7,"type":"ask","question":"...","context":{...}}`
+//! - `{"type":"ping","id":1}`
+//! - `{"type":"reset","id":2}`: clears the conversation and the guide.
+//! - `{"type":"progress","id":3,"guide":"g1","context":{...}}`
+//! - `{"type":"guide_goto","id":4,"guide":"g1","step":2,"context":{...}}`
+//! - `{"type":"guide_cancel","id":5,"guide":"g1"}`
+//!
+//! Replies: `{"type":"answer","v":2,...}`, `{"type":"pong",...}`,
+//! `{"type":"reset_done","id":2}` and `{"type":"guide_step",...}`. Answers are
+//! always in the protocol 2 shape; the new fields are additive.
 
 use std::time::Instant;
 
@@ -15,10 +24,14 @@ use crate::context::ContextSnapshot;
 use crate::error::CoreError;
 use crate::highlight::Highlight;
 use crate::llm::LlmAnswer;
-use crate::router::Router;
+use crate::memory::Turn;
+use crate::session::Session;
 
-/// The protocol version. The addon refuses a core with another version.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// The protocol version of this core. The v2 addon accepts only this one.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The oldest request version this core still answers.
+pub const MIN_PROTOCOL: u32 = 1;
 
 /// A request line from the addon.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -28,7 +41,7 @@ pub enum Request {
     Ask {
         /// The request id; the reply carries the same id.
         id: u64,
-        /// The question text.
+        /// The question text; may be empty when the context holds a button.
         question: String,
         /// The Blender context snapshot.
         #[serde(default)]
@@ -39,6 +52,41 @@ pub enum Request {
         /// An optional id, echoed in the pong.
         #[serde(default)]
         id: Option<u64>,
+    },
+    /// "New chat": clears the conversation memory and the active guide.
+    Reset {
+        /// The request id.
+        #[serde(default)]
+        id: Option<u64>,
+    },
+    /// A fresh snapshot while a guide is active.
+    Progress {
+        /// The request id.
+        id: u64,
+        /// The guide id.
+        guide: String,
+        /// The Blender context snapshot.
+        #[serde(default)]
+        context: ContextSnapshot,
+    },
+    /// Back or Next in the guide panel.
+    GuideGoto {
+        /// The request id.
+        id: u64,
+        /// The guide id.
+        guide: String,
+        /// The step to go to, counted from 1.
+        step: u32,
+        /// The Blender context snapshot at the click.
+        #[serde(default)]
+        context: ContextSnapshot,
+    },
+    /// "Stop guide".
+    GuideCancel {
+        /// The request id.
+        id: u64,
+        /// The guide id.
+        guide: String,
     },
 }
 
@@ -74,6 +122,41 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
 }
 
+/// The conversation memory after an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MemoryInfo {
+    /// Stored turns.
+    pub turns: usize,
+    /// Estimated tokens of the stored turns.
+    pub tokens: usize,
+    /// The token budget.
+    pub budget: usize,
+}
+
+/// One step of a guide, as the panel shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GuideStepInfo {
+    /// The step text.
+    pub text: String,
+    /// What the addon highlights for this step.
+    pub highlight: Highlight,
+}
+
+/// A guide that an answer starts.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GuideInfo {
+    /// The guide id, for `progress`, `guide_goto` and `guide_cancel`.
+    pub id: String,
+    /// The guide title.
+    pub title: String,
+    /// The current step, counted from 1.
+    pub step: u32,
+    /// The number of steps.
+    pub total: u32,
+    /// All steps.
+    pub steps: Vec<GuideStepInfo>,
+}
+
 /// An answer line.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Answer {
@@ -92,9 +175,38 @@ pub struct Answer {
     pub highlight: Highlight,
     /// Latency, tokens and cost.
     pub usage: Usage,
+    /// The conversation memory after this answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryInfo>,
+    /// The guide this answer starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide: Option<GuideInfo>,
 }
 
-/// A reply line to the addon.
+/// The state of the active guide after a guide request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GuideStep {
+    /// The request id.
+    pub id: u64,
+    /// The guide id of the request.
+    pub guide: String,
+    /// The current step, counted from 1.
+    pub step: u32,
+    /// The number of steps.
+    pub total: u32,
+    /// `true` when the guide is over (finished or cancelled).
+    pub done: bool,
+    /// `true` when the guide was cancelled.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    /// `true` when the guide id is not the active guide; the addon ignores it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+}
+
+/// A reply line to the addon. One reply is built and written per line, so
+/// the size gap between the variants does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
@@ -108,7 +220,33 @@ pub enum Response {
         version: String,
         /// The protocol version.
         protocol: u32,
+        /// The oldest request version this core answers.
+        min_protocol: u32,
     },
+    /// The reply to a reset.
+    ResetDone {
+        /// The reset id.
+        id: Option<u64>,
+    },
+    /// The reply to a guide request.
+    GuideStep(GuideStep),
+}
+
+/// An open question for the LLM, with what [`Session::finish_llm`] needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LlmJob {
+    /// The request id.
+    pub id: u64,
+    /// The question text.
+    pub question: String,
+    /// The Blender context snapshot.
+    pub context: ContextSnapshot,
+    /// The conversation so far, oldest first.
+    pub history: Vec<Turn>,
+    /// The session epoch at dispatch; a reset in between changes it.
+    pub epoch: u64,
+    /// The ask sequence number of this question.
+    pub ask_seq: u64,
 }
 
 /// What the core does with a request line.
@@ -116,32 +254,33 @@ pub enum Response {
 pub enum Dispatch {
     /// Write this reply at once.
     Reply(Response),
-    /// Ask the LLM (on a worker thread), then write [`llm_response`].
-    Llm {
-        /// The request id.
-        id: u64,
-        /// The question text.
-        question: String,
-        /// The Blender context snapshot.
-        context: ContextSnapshot,
-    },
+    /// Ask the LLM (on a worker thread), then write
+    /// [`Session::finish_llm`]'s reply.
+    Llm(LlmJob),
 }
 
-/// Handles one request line: router answers, pongs and errors come back at
-/// once; open questions come back as [`Dispatch::Llm`].
-pub fn dispatch(router: &Router, line: &str) -> Dispatch {
+/// Handles one request line: router answers, pongs, guide steps and errors
+/// come back at once; open questions come back as [`Dispatch::Llm`].
+pub fn dispatch(session: &Session, line: &str) -> Dispatch {
     let started = Instant::now();
-    let request = match serde_json::from_str::<Request>(line) {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(e) => {
+            let error = CoreError::BadRequest(e.to_string());
+            return Dispatch::Reply(error_response(None, &error, 0.0));
+        }
+    };
+    let id = value.get("id").and_then(Value::as_u64);
+    if let Some(v) = value.get("v").and_then(Value::as_u64) {
+        if v > u64::from(PROTOCOL_VERSION) {
+            return Dispatch::Reply(error_response(id, &CoreError::BadVersion(v), 0.0));
+        }
+    }
+    let request = match serde_json::from_value::<Request>(value) {
         Ok(request) => request,
         Err(e) => {
-            let id = serde_json::from_str::<Value>(line)
-                .ok()
-                .and_then(|v| v.get("id").and_then(Value::as_u64));
-            return Dispatch::Reply(error_response(
-                id,
-                &CoreError::BadRequest(e.to_string()),
-                0.0,
-            ));
+            let error = CoreError::BadRequest(e.to_string());
+            return Dispatch::Reply(error_response(id, &error, 0.0));
         }
     };
     match request {
@@ -149,39 +288,41 @@ pub fn dispatch(router: &Router, line: &str) -> Dispatch {
             id,
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: PROTOCOL_VERSION,
+            min_protocol: MIN_PROTOCOL,
         }),
-        Request::Ask { id, question, .. } if question.trim().is_empty() => {
-            let error = CoreError::BadRequest("type a question first".to_string());
-            Dispatch::Reply(error_response(Some(id), &error, 0.0))
+        Request::Reset { id } => {
+            session.reset();
+            Dispatch::Reply(Response::ResetDone { id })
+        }
+        Request::Progress { id, guide, context } => {
+            Dispatch::Reply(Response::GuideStep(session.progress(id, &guide, &context)))
+        }
+        Request::GuideGoto {
+            id,
+            guide,
+            step,
+            context,
+        } => Dispatch::Reply(Response::GuideStep(
+            session.goto(id, &guide, step, &context),
+        )),
+        Request::GuideCancel { id, guide } => {
+            Dispatch::Reply(Response::GuideStep(session.cancel(id, &guide)))
         }
         Request::Ask {
             id,
             question,
             context,
-        } => match router.route(&question, &context) {
-            Some(hit) => Dispatch::Reply(Response::Answer(Answer {
-                v: PROTOCOL_VERSION,
-                id: Some(id),
-                source: Source::Router,
-                code: None,
-                text: hit.text,
-                highlight: hit.highlight,
-                usage: Usage {
-                    latency_ms: elapsed_ms(started),
-                    cost_usd: Some(0.0),
-                    ..Usage::default()
-                },
-            })),
-            None => Dispatch::Llm {
-                id,
-                question,
-                context,
-            },
-        },
+        } => {
+            if question.trim().is_empty() && !context.has_button() {
+                let error = CoreError::BadRequest("type a question first".to_string());
+                return Dispatch::Reply(error_response(Some(id), &error, 0.0));
+            }
+            session.ask(id, question, context, started)
+        }
     }
 }
 
-/// Turns an LLM result into an answer line.
+/// Turns an LLM result into an answer line, without memory or guide.
 pub fn llm_response(id: u64, result: Result<LlmAnswer, CoreError>, latency_ms: f64) -> Response {
     match result {
         Ok(answer) => {
@@ -207,10 +348,31 @@ pub fn llm_response(id: u64, result: Result<LlmAnswer, CoreError>, latency_ms: f
                     reasoning_tokens: reasoning,
                     cost_usd: answer.cost_usd,
                 },
+                memory: None,
+                guide: None,
             })
         }
         Err(error) => error_response(Some(id), &error, latency_ms),
     }
+}
+
+/// A router answer line.
+pub fn router_response(id: u64, text: String, highlight: Highlight, started: Instant) -> Response {
+    Response::Answer(Answer {
+        v: PROTOCOL_VERSION,
+        id: Some(id),
+        source: Source::Router,
+        code: None,
+        text,
+        highlight,
+        usage: Usage {
+            latency_ms: elapsed_ms(started),
+            cost_usd: Some(0.0),
+            ..Usage::default()
+        },
+        memory: None,
+        guide: None,
+    })
 }
 
 /// An error answer line.
@@ -227,6 +389,8 @@ pub fn error_response(id: Option<u64>, error: &CoreError, latency_ms: f64) -> Re
             cost_usd: Some(0.0),
             ..Usage::default()
         },
+        memory: None,
+        guide: None,
     })
 }
 

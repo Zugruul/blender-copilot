@@ -79,11 +79,41 @@ pub struct ContextSnapshot {
     pub properties_tab: Option<String>,
     /// The `bl_idname` of the last registered operator.
     pub last_operator: Option<String>,
+    /// The button the user right-clicked ("Ask Copilot about this").
+    pub button: Option<Button>,
+}
+
+/// The button under the mouse when the user asked about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Button {
+    /// The button's operator, as `mesh.x` or `MESH_OT_x`.
+    pub operator: Option<String>,
+    /// The toolbar tool id, for example `builtin.extrude_region`.
+    pub tool: Option<String>,
+    /// The data path of the button's property.
+    pub prop: Option<String>,
+    /// The button label.
+    pub label: Option<String>,
+}
+
+impl Button {
+    /// `true` when the button names an operator, a tool or a label.
+    pub fn is_readable(&self) -> bool {
+        [&self.operator, &self.tool, &self.label]
+            .iter()
+            .any(|field| field.as_deref().is_some_and(|s| !s.trim().is_empty()))
+    }
 }
 
 impl ContextSnapshot {
     /// The interaction mode.
     pub fn mode(&self) -> &Mode {
         &self.mode
+    }
+
+    /// `true` when the snapshot holds a readable button.
+    pub fn has_button(&self) -> bool {
+        self.button.as_ref().is_some_and(Button::is_readable)
     }
 }

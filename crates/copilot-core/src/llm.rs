@@ -148,6 +148,8 @@ pub struct LlmAnswer {
     pub tokens: TokenCounts,
     /// The cost in USD, `None` for a model without a price.
     pub cost_usd: Option<f64>,
+    /// The guide steps of the last JSON line, if the LLM gave any.
+    pub steps: Option<Vec<Value>>,
 }
 
 /// The xAI client.
@@ -278,6 +280,7 @@ pub fn parse_reply(body: &str, model: &str) -> Result<LlmAnswer, CoreError> {
         highlight,
         model,
         tokens,
+        steps: None,
     })
 }
 
