@@ -8,11 +8,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 
-BLENDER="${BLENDER:-$(find "${ROOT}/.blender" -mindepth 2 -maxdepth 2 -name blender -type f -perm -u+x 2>/dev/null | sort | tail -n 1 || true)}"
+BLENDER="${BLENDER:-$(find "${ROOT}/.blender" -mindepth 2 -maxdepth 2 -name blender -type f -perm -u+x 2>/dev/null | sort -V | tail -n 1 || true)}"
 if [ -z "${BLENDER}" ] || [ ! -x "${BLENDER}" ]; then
   echo "SKIP smoke test: no Blender in .blender/. Run scripts/fetch_blender.sh first."
   exit 0
 fi
+echo "Blender: ${BLENDER}"
 
 cargo build --release -p copilot-cli
 ZIP="$(python3 scripts/package_addon.py)"
