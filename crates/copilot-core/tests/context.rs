@@ -90,7 +90,10 @@ fn caps_cut_lists_and_strings() {
     assert_eq!(selection.types.len(), 8);
     assert_eq!(selection.modifiers.len(), 8);
     assert_eq!(ctx.areas.len(), 12);
-    assert_eq!(ctx.editor.as_ref().unwrap().chars().count(), MAX_STRING_CHARS);
+    assert_eq!(
+        ctx.editor.as_ref().unwrap().chars().count(),
+        MAX_STRING_CHARS
+    );
     assert_eq!(MAX_STRING_CHARS, 64);
 }
 
@@ -171,8 +174,18 @@ fn a_snapshot_at_every_cap_fits_the_prompt_budget() {
             materials: 2,
         }),
         areas: [
-            "VIEW_3D", "PROPERTIES", "OUTLINER", "DOPESHEET", "TIMELINE", "IMAGE", "NODE",
-            "TEXT", "INFO", "CONSOLE", "GRAPH", "NLA",
+            "VIEW_3D",
+            "PROPERTIES",
+            "OUTLINER",
+            "DOPESHEET",
+            "TIMELINE",
+            "IMAGE",
+            "NODE",
+            "TEXT",
+            "INFO",
+            "CONSOLE",
+            "GRAPH",
+            "NLA",
         ]
         .iter()
         .map(|a| a.to_string())
