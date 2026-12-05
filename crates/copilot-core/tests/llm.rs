@@ -1,0 +1,221 @@
+//! Tests for the xAI LLM client, with a fake transport (no network).
+
+use std::sync::{Arc, Mutex};
+
+use copilot_core::context::{ContextSnapshot, Mode};
+use copilot_core::error::CoreError;
+use copilot_core::highlight::Highlight;
+use copilot_core::llm::{
+    parse_reply, split_highlight, HttpReply, KeySource, LlmClient, Transport, XAI_RESPONSES_URL,
+};
+
+#[derive(Default)]
+struct Seen {
+    url: String,
+    key: String,
+    body: String,
+    calls: usize,
+}
+
+struct FakeTransport {
+    reply: Result<HttpReply, CoreError>,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Transport for FakeTransport {
+    fn post_json(&self, url: &str, api_key: &str, body: &str) -> Result<HttpReply, CoreError> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.url = url.to_string();
+        seen.key = api_key.to_string();
+        seen.body = body.to_string();
+        seen.calls += 1;
+        self.reply.clone()
+    }
+}
+
+const OK_BODY: &str = r#"{
+  "id": "resp_1",
+  "output": [
+    {"type": "reasoning", "encrypted_content": "xyz"},
+    {"type": "message", "role": "assistant", "content": [
+      {"type": "output_text", "text": "Open the Properties editor.\nClick the wrench tab.\n{\"highlight\": {\"kind\": \"properties_tab\", \"tab\": \"MODIFIER\"}}"}
+    ]}
+  ],
+  "usage": {
+    "input_tokens": 1000,
+    "input_tokens_details": {"cached_tokens": 0},
+    "output_tokens": 250,
+    "output_tokens_details": {"reasoning_tokens": 40}
+  }
+}"#;
+
+fn client(
+    reply: Result<HttpReply, CoreError>,
+    key: Option<&str>,
+) -> (LlmClient, Arc<Mutex<Seen>>) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let transport = FakeTransport {
+        reply,
+        seen: Arc::clone(&seen),
+    };
+    let client = LlmClient::new(
+        Box::new(transport),
+        "grok-4.3",
+        KeySource::Fixed(key.map(str::to_string)),
+    );
+    (client, seen)
+}
+
+fn ok(body: &str) -> Result<HttpReply, CoreError> {
+    Ok(HttpReply {
+        status: 200,
+        body: body.to_string(),
+    })
+}
+
+fn snapshot() -> ContextSnapshot {
+    ContextSnapshot {
+        mode: Mode::Object,
+        selected_count: 1,
+        ..ContextSnapshot::default()
+    }
+}
+
+#[test]
+fn missing_key_gives_the_plan_message_and_no_call() {
+    let (client, seen) = client(ok(OK_BODY), None);
+    let err = client.ask("what is a modifier?", &snapshot()).unwrap_err();
+    assert_eq!(err, CoreError::MissingApiKey);
+    assert_eq!(err.code(), "missing_key");
+    assert_eq!(
+        err.to_string(),
+        "Set XAI_API_KEY to enable open questions. Shortcut answers still work."
+    );
+    assert_eq!(seen.lock().unwrap().calls, 0);
+
+    let (client, _) = client_with_empty_key();
+    assert_eq!(
+        client.ask("q", &snapshot()).unwrap_err(),
+        CoreError::MissingApiKey
+    );
+}
+
+fn client_with_empty_key() -> (LlmClient, Arc<Mutex<Seen>>) {
+    client(ok(OK_BODY), Some(""))
+}
+
+#[test]
+fn request_goes_to_the_responses_api_with_store_false() {
+    let (client, seen) = client(ok(OK_BODY), Some("secret-key-123"));
+    client.ask("what is a modifier?", &snapshot()).unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.url, XAI_RESPONSES_URL);
+    assert_eq!(XAI_RESPONSES_URL, "https://api.x.ai/v1/responses");
+    assert_eq!(seen.key, "secret-key-123");
+    let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+    assert_eq!(body["model"], "grok-4.3");
+    assert_eq!(body["store"], false);
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input[0]["role"], "system");
+    assert_eq!(input[1]["role"], "user");
+    let user = input[1]["content"].as_str().unwrap();
+    assert!(user.contains("what is a modifier?"));
+    assert!(user.contains("\"mode\":\"OBJECT\""), "{user}");
+    // The key never goes into the body.
+    assert!(!seen.body.contains("secret-key-123"));
+}
+
+#[test]
+fn reply_is_parsed_into_text_highlight_and_usage() {
+    let (client, _) = client(ok(OK_BODY), Some("k"));
+    let answer = client.ask("q", &snapshot()).unwrap();
+    assert_eq!(
+        answer.text,
+        "Open the Properties editor.\nClick the wrench tab."
+    );
+    assert_eq!(
+        answer.highlight,
+        Highlight::PropertiesTab {
+            tab: "MODIFIER".into()
+        }
+    );
+    assert_eq!(answer.tokens.input, 1000);
+    assert_eq!(answer.tokens.output, 250);
+    assert_eq!(answer.tokens.reasoning, 40);
+    assert_eq!(answer.model, "grok-4.3");
+    let cost = answer.cost_usd.unwrap();
+    assert!((cost - 0.001_875).abs() < 1e-9, "{cost}");
+}
+
+#[test]
+fn http_errors_map_to_plan_messages() {
+    for (status, text) in [
+        (401, "xAI API error 401: check XAI_API_KEY"),
+        (429, "xAI API error 429: rate limit, wait and retry"),
+        (503, "xAI API error 503: xAI service error"),
+    ] {
+        let reply = Ok(HttpReply {
+            status,
+            body: "{}".into(),
+        });
+        let (client, _) = client(reply, Some("k"));
+        let err = client.ask("q", &snapshot()).unwrap_err();
+        assert_eq!(err, CoreError::Http { status });
+        assert_eq!(err.code(), "http");
+        assert_eq!(err.to_string(), text);
+    }
+}
+
+#[test]
+fn transport_errors_pass_through() {
+    let (client, _) = client(Err(CoreError::Timeout), Some("k"));
+    let err = client.ask("q", &snapshot()).unwrap_err();
+    assert_eq!(err.code(), "timeout");
+    assert_eq!(
+        err.to_string(),
+        "Timeout after 20 s: the xAI API did not answer. Shortcut answers still work."
+    );
+    let (client, _) = client(Err(CoreError::Network("dns".into())), Some("k"));
+    let err = client.ask("q", &snapshot()).unwrap_err();
+    assert_eq!(err.code(), "network");
+    assert!(err.to_string().starts_with("No network: cannot reach api.x.ai"));
+}
+
+#[test]
+fn a_reply_without_text_is_a_bad_reply() {
+    let err = parse_reply(r#"{"output": []}"#, "grok-4.3").unwrap_err();
+    assert_eq!(err.code(), "bad_reply");
+    let err = parse_reply("not json", "grok-4.3").unwrap_err();
+    assert_eq!(err.code(), "bad_reply");
+}
+
+#[test]
+fn a_reply_without_highlight_line_keeps_the_text() {
+    let body = r#"{"output_text": "Just press E.", "usage": {"input_tokens": 1, "output_tokens": 2}}"#;
+    let answer = parse_reply(body, "grok-4.3").unwrap();
+    assert_eq!(answer.text, "Just press E.");
+    assert_eq!(answer.highlight, Highlight::None);
+}
+
+#[test]
+fn split_highlight_handles_fences_and_bad_lines() {
+    let (text, h) = split_highlight("Press E.\n```json\n{\"highlight\": {\"kind\": \"key\", \"keys\": [\"E\"]}}\n```");
+    assert_eq!(text, "Press E.");
+    assert_eq!(
+        h,
+        Highlight::Key {
+            keys: vec!["E".into()]
+        }
+    );
+    let (text, h) = split_highlight("Press E.\n{\"highlight\": {\"kind\": \"spaceship\"}}");
+    assert_eq!(text, "Press E.\n{\"highlight\": {\"kind\": \"spaceship\"}}");
+    assert_eq!(h, Highlight::None);
+}
+
+#[test]
+fn debug_output_never_shows_the_key() {
+    let (client, _) = client(ok(OK_BODY), Some("secret-key-123"));
+    let shown = format!("{client:?}");
+    assert!(!shown.contains("secret-key-123"), "{shown}");
+    assert!(shown.contains("redacted"), "{shown}");
+}
