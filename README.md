@@ -35,9 +35,43 @@ Manual test: `copilot-cli ask "how do I bevel?"` prints one JSON answer line.
 
 ## 2. Install the addon
 
-1. Zip the folder `addon/blender_copilot` (the zip holds the folder `blender_copilot/`).
+1. Make the zip: `python3 scripts/package_addon.py` (Windows: `py scripts\package_addon.py`). It writes `dist/blender_copilot-<version>.zip`.
 2. Blender > Edit > Preferences > Add-ons > Install from Disk, pick the zip, enable **Blender Copilot**.
-3. In the addon preferences, set **Core path** to the full path of `copilot-cli.exe`. Alternatives: set `BLENDER_COPILOT_CORE`, or put the binary in `blender_copilot/bin/`.
+3. In the addon preferences, set **Core path** to the full path of `copilot-cli` (`copilot-cli.exe` on Windows). Alternatives: set `BLENDER_COPILOT_CORE`, or put the binary in `blender_copilot/bin/` of the installed addon.
+
+The zip is a legacy add-on (one folder `blender_copilot/` with `__init__.py` and `bl_info`), not a Blender 4.2 extension: there is no `blender_manifest.toml`. Blender 4.2 and later install it from disk.
+
+The zip holds no core binary, for two reasons:
+
+- The binary is different for each platform (`copilot-cli` for Linux, `copilot-cli.exe` for Windows).
+- Blender's zip install does not keep the Unix execute bit, so a bundled Linux binary does not start.
+
+## Windows
+
+1. Get `copilot-cli.exe`. Build it in PowerShell with the Rust MSVC toolchain (https://rustup.rs) and the Visual Studio C++ build tools:
+   ```
+   cargo build --release -p copilot-cli
+   ```
+   The binary is `target\release\copilot-cli.exe`. Copy it to a fixed folder, for example `C:\Tools\blender-copilot\copilot-cli.exe`. A binary built in WSL or Linux does not run on Windows.
+2. Make the zip (`py scripts\package_addon.py`), or copy `dist\blender_copilot-<version>.zip` from a Linux or WSL build: the zip is the same for all platforms.
+3. In Blender 4.2 or later: Edit > Preferences > Add-ons > Install from Disk. Pick the zip. Enable **Blender Copilot**.
+4. Open the addon preferences (the arrow next to **Blender Copilot**). Set **Core path** to `C:\Tools\blender-copilot\copilot-cli.exe`.
+5. Optional, for open questions: set `XAI_API_KEY` as a user variable.
+   - PowerShell or cmd: `setx XAI_API_KEY "<your key>"`.
+   - Or: System Properties > Environment Variables > User variables > New.
+   - Close and start Blender again: a running Blender does not see a new variable.
+6. In the 3D Viewport, press N. Open the **Copilot** tab. Type a question (for example `how do I extrude?`) and press the play button.
+
+### Troubleshooting (Windows)
+
+| Symptom | Cause and fix |
+|---|---|
+| "Rust core not found: set the Core path in the addon preferences." | Blender cannot start the Core path. The path is empty or wrong (give the full path with `copilot-cli.exe`), or the binary is not a Windows binary (built in WSL). Build it in PowerShell. |
+| "Rust core stopped (exit code ...)" | The core started and then stopped. Run `copilot-cli.exe ask "how do I bevel?"` in PowerShell to see its error. If Windows blocked the file, select **Unblock** in the file's Properties. |
+| "Core version mismatch: rebuild copilot-cli." | The binary is older than the addon. Build it again from the same checkout as the zip. |
+| Shortcut answers work, open questions give an error | `XAI_API_KEY` is not set for Blender. Set it with `setx`, then restart Blender. A variable set in WSL is not seen by Windows programs. |
+| No **Copilot** tab | The addon is not enabled, or the sidebar is closed. Enable it in Preferences, then press N in the 3D Viewport. |
+| Install from Disk shows an error | Pick the zip itself, not a folder. Do not unzip it first. |
 
 ## 3. Environment
 
@@ -59,6 +93,22 @@ cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo
 
 The tests use no network and no Blender: the LLM client uses a fake transport, the addon tests use a fake core script and fake contexts.
 
+## 5. Smoke test in a real Blender (Linux or WSL)
+
+The gate uses no Blender. This test runs the addon zip in a portable Blender, with no system install and no root.
+
+1. Get Blender 4.5 LTS: `scripts/fetch_blender.sh` (optional argument: the version, default `4.5.17`).
+   - It downloads the official Linux x64 tarball from download.blender.org into `.blender/` (gitignored).
+   - It checks the SHA256 against the official `.sha256` file and stops on a mismatch.
+   - When libSM or libICE is missing (minimal Ubuntu or WSL), it gets them with `apt-get download` into `.blender/deps/`, without root.
+2. Run `scripts/smoke.sh`. It builds the release core, makes the zip and runs `scripts/smoke_blender.py` in `blender --background --factory-startup`.
+   - Blender gets a temporary user folder (`BLENDER_USER_RESOURCES`, `BLENDER_USER_SCRIPTS`, `BLENDER_USER_CONFIG`). Your real Blender config is not touched.
+   - It prints one PASS or FAIL line per check and exits 1 when a check fails.
+   - With no Blender in `.blender/`, it prints `SKIP` and exits 0. Set `BLENDER=<path>` to use another Blender.
+   - The LLM check runs only when `XAI_API_KEY` is set. Else it prints `LLM skipped: XAI_API_KEY not set`.
+
+The checks: zip install, enable, registration (operators, panel, preferences), Core path, panel `draw()` with a layout that checks each property, operator and icon name, the context snapshot (Object Mode and Edit Mode on the default cube), a router answer through `copilot-cli`, the viewport and Properties tab highlights, **Show me**, disable, and enable again.
+
 ## Code rules
 
 The Rust code follows the [Google Rust style guide](https://google.github.io/styleguide/rustguide.html) (rustfmt, clippy, docs on public items). Two project rules are stricter than the guide:
@@ -68,6 +118,6 @@ The Rust code follows the [Google Rust style guide](https://google.github.io/sty
 
 ## Limits of the PoC
 
-- Not tested in a real Blender yet: the bpy modules (`panel.py`, `operators.py`, `highlight.py`, `prefs.py`) are only compiled and smoke-tested with mocked Blender modules.
+- Tested in a real Blender 4.5 LTS in background mode only (section 5). Background mode has no GPU, so the draw callbacks of the highlights (key label, ring, outline) do not run there; check them by hand in a Blender with a window.
 - The cost assumes that xAI's `output_tokens` includes the reasoning tokens (as in the OpenAI-compatible Responses API). Check one real reply.
 - Out of scope: voice, screenshots to a vision model, exact rings on single buttons, embeddings, an extension manifest.
