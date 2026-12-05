@@ -16,28 +16,83 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
     let e = Mode::EditMesh;
     let o = Mode::Object;
     vec![
-        ("extrude", "how do I extrude?", "Extrude this face", e.clone()),
+        (
+            "extrude",
+            "how do I extrude?",
+            "Extrude this face",
+            e.clone(),
+        ),
         ("inset", "how to inset a face", "inset faces", e.clone()),
-        ("bevel", "How do I bevel an edge?", "make rounded edges", e.clone()),
-        ("loop_cut", "add a loop cut", "how do I add an edge loop", e.clone()),
+        (
+            "bevel",
+            "How do I bevel an edge?",
+            "make rounded edges",
+            e.clone(),
+        ),
+        (
+            "loop_cut",
+            "add a loop cut",
+            "how do I add an edge loop",
+            e.clone(),
+        ),
         ("knife", "use the knife", "knife tool please", e.clone()),
         ("grab", "how do I move it", "grab the vertex", o.clone()),
         ("rotate", "rotate the cube", "change rotation", o.clone()),
-        ("scale", "how do I scale this", "resize the object", o.clone()),
-        ("toggle_edit_mode", "go to edit mode", "back to object mode", o.clone()),
-        ("select_mode", "face select", "how do I select vertices", e.clone()),
+        (
+            "scale",
+            "how do I scale this",
+            "resize the object",
+            o.clone(),
+        ),
+        (
+            "toggle_edit_mode",
+            "go to edit mode",
+            "back to object mode",
+            o.clone(),
+        ),
+        (
+            "select_mode",
+            "face select",
+            "how do I select vertices",
+            e.clone(),
+        ),
         ("select_all", "select all", "deselect everything", o.clone()),
-        ("add_object", "add a cube", "how do I add a new object", o.clone()),
+        (
+            "add_object",
+            "add a cube",
+            "how do I add a new object",
+            o.clone(),
+        ),
         ("delete", "delete this", "remove the object", o.clone()),
         ("duplicate", "duplicate it", "make a copy", o.clone()),
         ("join", "join two objects", "combine objects", o.clone()),
         ("separate", "separate this part", "split mesh", e.clone()),
         ("merge", "merge vertices", "weld these", e),
-        ("shade_smooth", "shade smooth", "how do I get smooth shading", o.clone()),
-        ("frame_selected", "frame selected", "zoom to selected", o.clone()),
-        ("toggle_sidebar", "open the sidebar", "show the N-panel", o.clone()),
+        (
+            "shade_smooth",
+            "shade smooth",
+            "how do I get smooth shading",
+            o.clone(),
+        ),
+        (
+            "frame_selected",
+            "frame selected",
+            "zoom to selected",
+            o.clone(),
+        ),
+        (
+            "toggle_sidebar",
+            "open the sidebar",
+            "show the N-panel",
+            o.clone(),
+        ),
         ("undo", "undo that", "go back one step", o.clone()),
-        ("add_modifier", "add a modifier", "where are modifiers?", o.clone()),
+        (
+            "add_modifier",
+            "add a modifier",
+            "where are modifiers?",
+            o.clone(),
+        ),
         ("apply_scale", "apply scale", "apply transforms", o),
     ]
 }
@@ -62,7 +117,11 @@ fn every_intent_is_hit_by_two_phrasings() {
     let mut ids = router.intent_ids();
     ids.sort_unstable();
     assert_eq!(tested, ids);
-    assert!(ids.len() >= 20, "plan asks for ~20 intents, got {}", ids.len());
+    assert!(
+        ids.len() >= 20,
+        "plan asks for ~20 intents, got {}",
+        ids.len()
+    );
 }
 
 #[test]
@@ -108,7 +167,9 @@ fn a_tie_goes_to_the_earlier_intent_in_the_table() {
 #[test]
 fn a_wrong_mode_answers_with_tab_first() {
     let router = Router::new();
-    let hit = router.route("how do I extrude?", &ctx(Mode::Object)).unwrap();
+    let hit = router
+        .route("how do I extrude?", &ctx(Mode::Object))
+        .unwrap();
     assert_eq!(hit.intent_id, "extrude");
     assert!(!hit.mode_ok);
     assert!(hit.text.contains("Tab"), "{}", hit.text);
@@ -123,7 +184,9 @@ fn a_wrong_mode_answers_with_tab_first() {
     assert!(!hit.mode_ok);
     assert!(hit.text.contains("Object Mode"), "{}", hit.text);
 
-    let hit = router.route("extrude", &ctx(Mode::Other("SCULPT".into()))).unwrap();
+    let hit = router
+        .route("extrude", &ctx(Mode::Other("SCULPT".into())))
+        .unwrap();
     assert!(!hit.mode_ok);
     assert!(hit.text.contains("Edit Mode"), "{}", hit.text);
 }

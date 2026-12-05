@@ -49,7 +49,7 @@ const OK_BODY: &str = r#"{
   }
 }"#;
 
-fn client(
+fn make_client(
     reply: Result<HttpReply, CoreError>,
     key: Option<&str>,
 ) -> (LlmClient, Arc<Mutex<Seen>>) {
@@ -83,7 +83,7 @@ fn snapshot() -> ContextSnapshot {
 
 #[test]
 fn missing_key_gives_the_plan_message_and_no_call() {
-    let (client, seen) = client(ok(OK_BODY), None);
+    let (client, seen) = make_client(ok(OK_BODY), None);
     let err = client.ask("what is a modifier?", &snapshot()).unwrap_err();
     assert_eq!(err, CoreError::MissingApiKey);
     assert_eq!(err.code(), "missing_key");
@@ -101,12 +101,12 @@ fn missing_key_gives_the_plan_message_and_no_call() {
 }
 
 fn client_with_empty_key() -> (LlmClient, Arc<Mutex<Seen>>) {
-    client(ok(OK_BODY), Some(""))
+    make_client(ok(OK_BODY), Some(""))
 }
 
 #[test]
 fn request_goes_to_the_responses_api_with_store_false() {
-    let (client, seen) = client(ok(OK_BODY), Some("secret-key-123"));
+    let (client, seen) = make_client(ok(OK_BODY), Some("secret-key-123"));
     client.ask("what is a modifier?", &snapshot()).unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(seen.url, XAI_RESPONSES_URL);
@@ -127,7 +127,7 @@ fn request_goes_to_the_responses_api_with_store_false() {
 
 #[test]
 fn reply_is_parsed_into_text_highlight_and_usage() {
-    let (client, _) = client(ok(OK_BODY), Some("k"));
+    let (client, _) = make_client(ok(OK_BODY), Some("k"));
     let answer = client.ask("q", &snapshot()).unwrap();
     assert_eq!(
         answer.text,
@@ -158,7 +158,7 @@ fn http_errors_map_to_plan_messages() {
             status,
             body: "{}".into(),
         });
-        let (client, _) = client(reply, Some("k"));
+        let (client, _) = make_client(reply, Some("k"));
         let err = client.ask("q", &snapshot()).unwrap_err();
         assert_eq!(err, CoreError::Http { status });
         assert_eq!(err.code(), "http");
@@ -168,17 +168,19 @@ fn http_errors_map_to_plan_messages() {
 
 #[test]
 fn transport_errors_pass_through() {
-    let (client, _) = client(Err(CoreError::Timeout), Some("k"));
+    let (client, _) = make_client(Err(CoreError::Timeout), Some("k"));
     let err = client.ask("q", &snapshot()).unwrap_err();
     assert_eq!(err.code(), "timeout");
     assert_eq!(
         err.to_string(),
         "Timeout after 20 s: the xAI API did not answer. Shortcut answers still work."
     );
-    let (client, _) = client(Err(CoreError::Network("dns".into())), Some("k"));
+    let (client, _) = make_client(Err(CoreError::Network("dns".into())), Some("k"));
     let err = client.ask("q", &snapshot()).unwrap_err();
     assert_eq!(err.code(), "network");
-    assert!(err.to_string().starts_with("No network: cannot reach api.x.ai"));
+    assert!(err
+        .to_string()
+        .starts_with("No network: cannot reach api.x.ai"));
 }
 
 #[test]
@@ -191,7 +193,8 @@ fn a_reply_without_text_is_a_bad_reply() {
 
 #[test]
 fn a_reply_without_highlight_line_keeps_the_text() {
-    let body = r#"{"output_text": "Just press E.", "usage": {"input_tokens": 1, "output_tokens": 2}}"#;
+    let body =
+        r#"{"output_text": "Just press E.", "usage": {"input_tokens": 1, "output_tokens": 2}}"#;
     let answer = parse_reply(body, "grok-4.3").unwrap();
     assert_eq!(answer.text, "Just press E.");
     assert_eq!(answer.highlight, Highlight::None);
@@ -199,7 +202,9 @@ fn a_reply_without_highlight_line_keeps_the_text() {
 
 #[test]
 fn split_highlight_handles_fences_and_bad_lines() {
-    let (text, h) = split_highlight("Press E.\n```json\n{\"highlight\": {\"kind\": \"key\", \"keys\": [\"E\"]}}\n```");
+    let (text, h) = split_highlight(
+        "Press E.\n```json\n{\"highlight\": {\"kind\": \"key\", \"keys\": [\"E\"]}}\n```",
+    );
     assert_eq!(text, "Press E.");
     assert_eq!(
         h,
@@ -214,7 +219,7 @@ fn split_highlight_handles_fences_and_bad_lines() {
 
 #[test]
 fn debug_output_never_shows_the_key() {
-    let (client, _) = client(ok(OK_BODY), Some("secret-key-123"));
+    let (client, _) = make_client(ok(OK_BODY), Some("secret-key-123"));
     let shown = format!("{client:?}");
     assert!(!shown.contains("secret-key-123"), "{shown}");
     assert!(shown.contains("redacted"), "{shown}");
