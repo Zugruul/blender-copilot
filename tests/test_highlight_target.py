@@ -1,0 +1,76 @@
+"""Reply → highlight plan mapping, and panel text helpers (no bpy)."""
+
+import unittest
+
+import _paths  # noqa: F401
+
+from blender_copilot import highlight_target
+from blender_copilot.highlight_target import format_usage, plan_highlight, wrap_text
+
+
+class PlanHighlightTest(unittest.TestCase):
+    def test_key(self):
+        plan = plan_highlight({"kind": "key", "keys": ["Ctrl", "B"]})
+        self.assertEqual(plan["label"], "Ctrl + B")
+        self.assertEqual(plan["status"], "Copilot: press Ctrl + B")
+        self.assertFalse(plan["ring"])
+        self.assertIsNone(plan["outline"])
+        self.assertIsNone(plan["show_me_tab"])
+
+    def test_viewport_point(self):
+        plan = plan_highlight({"kind": "viewport_point", "keys": ["E"]})
+        self.assertTrue(plan["ring"])
+        self.assertEqual(plan["label"], "E")
+
+    def test_properties_tab_outlines_the_tab_column_only(self):
+        plan = plan_highlight({"kind": "properties_tab", "tab": "MODIFIER"})
+        self.assertEqual(plan["outline"], {"area_type": "PROPERTIES", "region_type": "NAVIGATION_BAR"})
+        self.assertEqual(plan["show_me_tab"], "MODIFIER")
+        self.assertEqual(plan["status"], "Copilot: Properties editor > Modifier tab (wrench)")
+        self.assertIsNone(plan["label"])
+        self.assertFalse(plan["ring"])
+
+    def test_unknown_tab_name_is_title_case(self):
+        plan = plan_highlight({"kind": "properties_tab", "tab": "VIEW_LAYER"})
+        self.assertEqual(plan["status"], "Copilot: Properties editor > View Layer tab")
+
+    def test_editor(self):
+        plan = plan_highlight({"kind": "editor", "area_type": "OUTLINER"})
+        self.assertEqual(plan["outline"], {"area_type": "OUTLINER", "region_type": "WINDOW"})
+        self.assertEqual(plan["status"], "Copilot: look at the Outliner")
+
+    def test_none_and_bad_input_give_nothing(self):
+        empty = {"label": None, "status": None, "ring": False, "outline": None, "show_me_tab": None}
+        for value in (None, {}, {"kind": "none"}, {"kind": "laser"}, {"kind": "key"},
+                      {"kind": "key", "keys": "E"}, {"kind": "properties_tab", "tab": 5}, "x"):
+            self.assertEqual(plan_highlight(value), empty, value)
+
+    def test_clear_after_8_s(self):
+        self.assertEqual(highlight_target.CLEAR_AFTER_S, 8.0)
+
+
+class FormatTest(unittest.TestCase):
+    def test_router_usage(self):
+        reply = {"source": "router", "usage": {"latency_ms": 0.42, "cost_usd": 0.0}}
+        self.assertEqual(format_usage(reply), "router · 0.4 ms · $0")
+
+    def test_llm_usage(self):
+        reply = {"source": "llm", "usage": {
+            "latency_ms": 1234.0, "model": "grok-4.3", "input_tokens": 1000,
+            "output_tokens": 250, "reasoning_tokens": 40, "cost_usd": 0.001875}}
+        self.assertEqual(
+            format_usage(reply),
+            "LLM grok-4.3 · 1.23 s · $0.0019 · 1000 in / 250 out (40 reasoning)",
+        )
+
+    def test_unknown_cost(self):
+        reply = {"source": "llm", "usage": {"latency_ms": 10.0, "model": "x", "cost_usd": None}}
+        self.assertEqual(format_usage(reply), "LLM x · 10 ms · cost unknown · 0 in / 0 out")
+
+    def test_wrap_text_keeps_line_breaks(self):
+        self.assertEqual(wrap_text("one two three\nfour", 8), ["one two", "three", "four"])
+        self.assertEqual(wrap_text("", 10), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
