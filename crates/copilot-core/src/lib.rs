@@ -1,0 +1,21 @@
+//! Core of the Blender learning copilot.
+//!
+//! The crate holds everything that does not need Blender: the context model
+//! ([`context`]), the System 1 keyword router ([`router`]), the highlight
+//! contract ([`highlight`]), the xAI LLM client ([`llm`]), latency and cost
+//! accounting ([`accounting`]) and the JSON-lines protocol to the Blender
+//! addon ([`protocol`]).
+//!
+//! Project rules, stricter than the Google Rust style guide: no `unsafe`, and
+//! no `unwrap`/`expect` in non-test code of this crate.
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod accounting;
+pub mod context;
+pub mod error;
+pub mod highlight;
+pub mod llm;
+pub mod protocol;
+pub mod router;

@@ -1,0 +1,11 @@
+[package]
+name = "copilot-core"
+description = "Router, context model, LLM client and cost accounting for the Blender learning copilot."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

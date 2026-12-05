@@ -1,0 +1,13 @@
+[package]
+name = "copilot-cli"
+description = "Command-line front end of the copilot core: `serve --stdio` for the Blender addon, `ask` for manual tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+copilot-core = { path = "../copilot-core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
