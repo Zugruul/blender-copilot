@@ -1,12 +1,24 @@
 //! Tests for the System 1 keyword router.
 
-use copilot_core::context::{ContextSnapshot, Mode};
+use copilot_core::context::{ActiveObject, ContextSnapshot, Mode};
 use copilot_core::highlight::Highlight;
 use copilot_core::router::Router;
 
 fn ctx(mode: Mode) -> ContextSnapshot {
     ContextSnapshot {
         mode,
+        ..ContextSnapshot::default()
+    }
+}
+
+fn ctx_with(mode: Mode, object_type: &str) -> ContextSnapshot {
+    ContextSnapshot {
+        mode,
+        active_object: Some(ActiveObject {
+            name: "Thing".to_string(),
+            object_type: object_type.to_string(),
+        }),
+        selected_count: 1,
         ..ContextSnapshot::default()
     }
 }
@@ -154,21 +166,97 @@ fn the_longer_phrase_wins() {
 }
 
 #[test]
-fn a_tie_goes_to_the_earlier_intent_in_the_table() {
+fn two_different_intents_go_to_the_llm() {
     let router = Router::new();
-    // "delete" and "modifier" both match one word; delete comes first in the table.
-    let ids = router.intent_ids();
-    let pos = |id: &str| ids.iter().position(|i| *i == id).unwrap();
-    assert!(pos("delete") < pos("add_modifier"));
-    let hit = router.route("delete modifier", &ctx(Mode::Object)).unwrap();
-    assert_eq!(hit.intent_id, "delete");
+    for question in [
+        "delete modifier",
+        "how do I delete a modifier",
+        "how do I undo a delete",
+        "how do I undo a merge",
+        "how do I remove a loop cut",
+        "how do I copy a modifier to another object",
+    ] {
+        let hit = router.route(question, &ctx(Mode::EditMesh));
+        assert!(hit.is_none(), "{question:?} gave {hit:?}");
+    }
+}
+
+#[test]
+fn an_uncovered_target_word_goes_to_the_llm() {
+    let router = Router::new();
+    for question in [
+        "how do I rotate the view",
+        "how do I move the camera",
+        "scale the uv",
+        "delete a keyframe",
+        "move a node",
+        "duplicate the material",
+        "rotate the bone",
+        "extrude a curve",
+        "move the viewport",
+    ] {
+        let hit = router.route(question, &ctx(Mode::EditMesh));
+        assert!(hit.is_none(), "{question:?} gave {hit:?}");
+    }
+    // A target word inside the matched phrase is fine.
+    let hit = router.route("center view", &ctx(Mode::Object)).unwrap();
+    assert_eq!(hit.intent_id, "frame_selected");
+    let hit = router.route("add a modifier", &ctx(Mode::Object)).unwrap();
+    assert_eq!(hit.intent_id, "add_modifier");
+}
+
+#[test]
+fn review_examples_get_the_right_intent_or_the_llm() {
+    let router = Router::new();
+    let e = ctx(Mode::EditMesh);
+    assert_eq!(
+        router.route("remove doubles", &e).unwrap().intent_id,
+        "merge"
+    );
+    assert_eq!(
+        router.route("merge by distance", &e).unwrap().intent_id,
+        "merge"
+    );
+    assert!(router.route("how do I select an edge loop", &e).is_none());
+    assert_eq!(
+        router.route("add an edge loop", &e).unwrap().intent_id,
+        "loop_cut"
+    );
+}
+
+#[test]
+fn other_edit_modes_go_to_the_llm_for_mesh_tools() {
+    let router = Router::new();
+    for question in ["how do I extrude", "bevel", "merge vertices"] {
+        let hit = router.route(
+            question,
+            &ctx_with(Mode::Other("EDIT_CURVE".into()), "CURVE"),
+        );
+        assert!(hit.is_none(), "{question:?} gave {hit:?}");
+    }
+}
+
+#[test]
+fn tab_hint_only_for_a_mesh() {
+    let router = Router::new();
+    for context in [ctx_with(Mode::Object, "CAMERA"), ctx(Mode::Object)] {
+        let hit = router.route("how do I extrude", &context).unwrap();
+        assert!(!hit.mode_ok);
+        assert!(
+            hit.text
+                .contains("Select a mesh object first, then press Tab"),
+            "{}",
+            hit.text
+        );
+        assert_eq!(hit.highlight, Highlight::None);
+    }
 }
 
 #[test]
 fn a_wrong_mode_answers_with_tab_first() {
     let router = Router::new();
     let hit = router
-        .route("how do I extrude?", &ctx(Mode::Object))
+        .route("how do I extrude?", &ctx_with(Mode::Object, "MESH"))
         .unwrap();
     assert_eq!(hit.intent_id, "extrude");
     assert!(!hit.mode_ok);
