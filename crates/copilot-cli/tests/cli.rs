@@ -66,7 +66,10 @@ fn ask_prints_one_answer_line() {
 
 #[test]
 fn ask_without_key_fails_with_exit_code_1() {
-    let output = bin().args(["ask", "how do I make a donut?"]).output().unwrap();
+    let output = bin()
+        .args(["ask", "how do I make a donut?"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let v: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(v["code"], "missing_key");
