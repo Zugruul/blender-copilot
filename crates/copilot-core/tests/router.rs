@@ -105,7 +105,13 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
             "where are modifiers?",
             o.clone(),
         ),
-        ("apply_scale", "apply scale", "apply transforms", o),
+        ("apply_scale", "apply scale", "apply transforms", o.clone()),
+        (
+            "subdivision_surface",
+            "make the cube smoother",
+            "add a subdivision surface",
+            o,
+        ),
     ]
 }
 
@@ -310,4 +316,32 @@ fn highlights_follow_the_plan() {
             keys: vec!["Ctrl".to_string(), "B".to_string()]
         }
     );
+}
+
+#[test]
+fn smoother_names_the_subdivision_surface_in_the_modifier_tab() {
+    let router = Router::new();
+    for mode in [Mode::Object, Mode::EditMesh] {
+        for question in [
+            "make the cube smoother",
+            "how do I make it smooth",
+            "add a subdivision surface modifier",
+        ] {
+            let hit = router
+                .route(question, &ctx_with(mode.clone(), "MESH"))
+                .unwrap_or_else(|| panic!("no intent for {question:?}"));
+            assert_eq!(hit.intent_id, "subdivision_surface", "{question:?}");
+            assert!(hit.mode_ok);
+            assert!(hit.text.contains("Subdivision Surface"), "{}", hit.text);
+            assert_eq!(
+                hit.highlight,
+                Highlight::PropertiesTab {
+                    tab: "MODIFIER".to_string()
+                }
+            );
+        }
+    }
+    // Smooth shading stays its own intent.
+    let hit = router.route("shade smooth", &ctx(Mode::Object)).unwrap();
+    assert_eq!(hit.intent_id, "shade_smooth");
 }
