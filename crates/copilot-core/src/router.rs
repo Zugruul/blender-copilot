@@ -14,6 +14,31 @@ pub const MAX_TOKENS: usize = 12;
 /// Words dropped before matching.
 const STOP_WORDS: &[&str] = &["a", "an", "the"];
 
+/// Words that name another target than the shortcut's own (the view, the
+/// camera, a modifier, ...). A question that holds one outside the matched
+/// phrase goes to the LLM: "rotate the view" is not R.
+const TARGET_WORDS: &[&str] = &[
+    "view",
+    "views",
+    "viewport",
+    "camera",
+    "cameras",
+    "modifier",
+    "modifiers",
+    "keyframe",
+    "keyframes",
+    "uv",
+    "uvs",
+    "node",
+    "nodes",
+    "material",
+    "materials",
+    "bone",
+    "bones",
+    "curve",
+    "curves",
+];
+
 /// The mode an intent needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModeNeed {
@@ -74,7 +99,7 @@ const INTENTS: &[Intent] = &[
     Intent {
         id: "loop_cut",
         title: "Loop cut",
-        phrases: &["loop cut", "loopcut", "edge loop"],
+        phrases: &["loop cut", "loopcut", "add edge loop"],
         mode: ModeNeed::EditMesh,
         keys: &["Ctrl", "R"],
         steps: "Press Ctrl+R, hover an edge to preview the loop, click, then slide and click.",
@@ -207,7 +232,13 @@ const INTENTS: &[Intent] = &[
     Intent {
         id: "merge",
         title: "Merge vertices",
-        phrases: &["merge", "weld", "collapse"],
+        phrases: &[
+            "merge",
+            "weld",
+            "collapse",
+            "remove doubles",
+            "merge by distance",
+        ],
         mode: ModeNeed::EditMesh,
         keys: &["M"],
         steps: "Select the vertices, press M, pick At Center or By Distance.",
@@ -310,24 +341,62 @@ impl Router {
     }
 
     /// Routes a question. `None` means: ask the LLM.
+    ///
+    /// The router answers only when exactly one intent matches. A match that
+    /// lies inside a longer phrase of another intent does not count ("apply
+    /// scale" is not "scale"). A target word outside the matched phrase, a
+    /// mesh tool in another edit mode, a "why" question or a long question
+    /// also go to the LLM.
     pub fn route(&self, question: &str, context: &ContextSnapshot) -> Option<IntentMatch> {
         let tokens = normalize(question);
         if tokens.is_empty() || tokens.len() > MAX_TOKENS || tokens[0] == "why" {
             return None;
         }
-        let mut best: Option<(&Intent, usize)> = None;
-        for intent in INTENTS {
-            let score = intent
-                .phrases
-                .iter()
-                .filter_map(|phrase| phrase_score(&tokens, phrase))
-                .max()
-                .unwrap_or(0);
-            if score > 0 && best.is_none_or(|(_, best_score)| score > best_score) {
-                best = Some((intent, score));
-            }
+        let matches: Vec<(&Intent, Vec<Span>)> = INTENTS
+            .iter()
+            .map(|intent| (intent, phrase_spans(&tokens, intent.phrases)))
+            .filter(|(_, spans)| !spans.is_empty())
+            .collect();
+        let survivors: Vec<&(&Intent, Vec<Span>)> = matches
+            .iter()
+            .filter(|(intent, spans)| {
+                spans.iter().any(|span| {
+                    !matches.iter().any(|(other, other_spans)| {
+                        other.id != intent.id && other_spans.iter().any(|o| o.covers(span))
+                    })
+                })
+            })
+            .collect();
+        let [(intent, spans)] = survivors.as_slice() else {
+            return None;
+        };
+        let uncovered_target = tokens.iter().enumerate().any(|(i, token)| {
+            TARGET_WORDS.contains(&token.as_str()) && !spans.iter().any(|span| span.holds(i))
+        });
+        if uncovered_target {
+            return None;
         }
-        best.map(|(intent, _)| answer(intent, context.mode()))
+        answer(intent, context)
+    }
+}
+
+/// Where a phrase matched: `len` tokens from `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    start: usize,
+    len: usize,
+}
+
+impl Span {
+    fn holds(&self, index: usize) -> bool {
+        (self.start..self.start + self.len).contains(&index)
+    }
+
+    /// `true` when `self` is longer than `other` and contains it.
+    fn covers(&self, other: &Span) -> bool {
+        self.len > other.len
+            && self.start <= other.start
+            && other.start + other.len <= self.start + self.len
     }
 }
 
@@ -341,27 +410,45 @@ fn normalize(question: &str) -> Vec<String> {
         .collect()
 }
 
-/// The word count of `phrase` if its words appear in a row in `tokens`.
-fn phrase_score(tokens: &[String], phrase: &str) -> Option<usize> {
-    let words: Vec<&str> = phrase.split(' ').collect();
-    tokens
-        .windows(words.len())
-        .any(|window| window.iter().zip(&words).all(|(t, w)| t == w))
-        .then_some(words.len())
+/// Every place where one of `phrases` appears, its words in a row.
+fn phrase_spans(tokens: &[String], phrases: &[&str]) -> Vec<Span> {
+    let mut spans = Vec::new();
+    for phrase in phrases {
+        let words: Vec<&str> = phrase.split(' ').collect();
+        for (start, window) in tokens.windows(words.len()).enumerate() {
+            if window.iter().zip(&words).all(|(t, w)| t == w) {
+                spans.push(Span {
+                    start,
+                    len: words.len(),
+                });
+            }
+        }
+    }
+    spans
+}
+
+/// `true` for an edit mode other than `EDIT_MESH` (`EDIT_CURVE`, ...).
+fn is_other_edit_mode(mode: &Mode) -> bool {
+    matches!(mode, Mode::Other(name) if name.starts_with("EDIT_"))
 }
 
 fn keys_of(intent: &Intent) -> Vec<String> {
     intent.keys.iter().map(|key| key.to_string()).collect()
 }
 
-fn answer(intent: &Intent, mode: &Mode) -> IntentMatch {
+fn answer(intent: &Intent, context: &ContextSnapshot) -> Option<IntentMatch> {
+    let mode = context.mode();
+    if intent.mode == ModeNeed::EditMesh && is_other_edit_mode(mode) {
+        // The tool may work here too (E extrudes curve points); the LLM knows.
+        return None;
+    }
     let mode_ok = match intent.mode {
         ModeNeed::Any => true,
         ModeNeed::Object => *mode == Mode::Object,
         ModeNeed::EditMesh => *mode == Mode::EditMesh,
     };
     if !mode_ok {
-        return wrong_mode(intent, mode);
+        return Some(wrong_mode(intent, context));
     }
     let text = if intent.keys.is_empty() {
         format!("{}: {}", intent.title, intent.steps)
@@ -384,38 +471,65 @@ fn answer(intent: &Intent, mode: &Mode) -> IntentMatch {
             tab: tab.to_string(),
         },
     };
-    IntentMatch {
+    Some(IntentMatch {
         intent_id: intent.id,
         mode_ok,
         text,
         highlight,
-    }
+    })
 }
 
-fn wrong_mode(intent: &Intent, mode: &Mode) -> IntentMatch {
-    let (target, from_other_mode_by_tab) = match intent.mode {
-        ModeNeed::EditMesh => ("Edit Mode", *mode == Mode::Object),
-        _ => ("Object Mode", *mode == Mode::EditMesh),
+fn wrong_mode(intent: &Intent, context: &ContextSnapshot) -> IntentMatch {
+    let mode = context.mode();
+    let tab = || Highlight::Key {
+        keys: vec!["Tab".to_string()],
     };
-    let (text, highlight) = if from_other_mode_by_tab {
-        (
+    let (text, highlight) = match intent.mode {
+        ModeNeed::EditMesh if *mode == Mode::Object => {
+            let is_mesh = context
+                .active_object
+                .as_ref()
+                .is_some_and(|object| object.object_type == "MESH");
+            if is_mesh {
+                (
+                    format!(
+                        "{} works in Edit Mode. First press Tab to enter Edit Mode, then: {}",
+                        intent.title, intent.steps
+                    ),
+                    tab(),
+                )
+            } else {
+                (
+                    format!(
+                        "{} works in Edit Mode on a mesh. Select a mesh object first, then \
+                         press Tab to enter Edit Mode, then: {}",
+                        intent.title, intent.steps
+                    ),
+                    Highlight::None,
+                )
+            }
+        }
+        ModeNeed::Object if *mode == Mode::EditMesh || is_other_edit_mode(mode) => (
             format!(
-                "{} works in {target}. First press Tab to enter {target}, then: {}",
+                "{} works in Object Mode. First press Tab to enter Object Mode, then: {}",
                 intent.title, intent.steps
             ),
-            Highlight::Key {
-                keys: vec!["Tab".to_string()],
-            },
-        )
-    } else {
-        (
-            format!(
-                "{} works in {target}. First switch to {target} with the mode menu in the \
-                 3D viewport header, then: {}",
-                intent.title, intent.steps
-            ),
-            Highlight::None,
-        )
+            tab(),
+        ),
+        _ => {
+            let target = match intent.mode {
+                ModeNeed::EditMesh => "Edit Mode",
+                _ => "Object Mode",
+            };
+            (
+                format!(
+                    "{} works in {target}. First switch to {target} with the mode menu in the \
+                     3D viewport header, then: {}",
+                    intent.title, intent.steps
+                ),
+                Highlight::None,
+            )
+        }
     };
     IntentMatch {
         intent_id: intent.id,
