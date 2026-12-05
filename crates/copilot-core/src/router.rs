@@ -310,6 +310,23 @@ const INTENTS: &[Intent] = &[
         show: Show::PropertiesTab("MODIFIER"),
     },
     Intent {
+        id: "subdivision_surface",
+        title: "Subdivision Surface",
+        phrases: &[
+            "smoother",
+            "smooth",
+            "smoothen",
+            "subdivision surface",
+            "subdivision surface modifier",
+            "subsurf",
+        ],
+        mode: ModeNeed::Any,
+        keys: &[],
+        steps: "In the Properties editor open the Modifier tab (wrench), click Add Modifier > \
+                Generate > Subdivision Surface. Raise Levels for a smoother shape.",
+        show: Show::PropertiesTab("MODIFIER"),
+    },
+    Intent {
         id: "apply_scale",
         title: "Apply scale",
         phrases: &[
