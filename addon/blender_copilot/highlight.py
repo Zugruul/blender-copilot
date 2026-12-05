@@ -118,7 +118,7 @@ def _add_handler(space_name, fn, region_type):
         return
     try:
         handle = space.draw_handler_add(fn, (), region_type, "POST_PIXEL")
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RuntimeError) as exc:
         print("blender_copilot: no draw handler for {} {}: {}".format(space_name, region_type, exc))
         return
     STATE.handles.append((space, handle, region_type))
@@ -132,12 +132,18 @@ def _set_status(text):
 
 def _redraw():
     for window in bpy.context.window_manager.windows:
+        if window.screen is None:
+            continue
         for area in window.screen.areas:
             area.tag_redraw()
 
 
 def _expire():
-    clear()
+    # A timer callback must not raise: Blender would drop it silently.
+    try:
+        clear()
+    except Exception as exc:
+        print("blender_copilot: highlight clear error: {}".format(exc))
     return None
 
 
@@ -167,7 +173,7 @@ def clear():
     for space, handle, region_type in STATE.handles:
         try:
             space.draw_handler_remove(handle, region_type)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RuntimeError):
             pass
     had_plan = STATE.plan is not None
     STATE.handles = []

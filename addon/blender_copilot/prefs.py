@@ -1,5 +1,7 @@
 """Addon preferences: the path of the Rust core binary."""
 
+import os
+
 import bpy
 
 
@@ -24,8 +26,16 @@ class CopilotPreferences(bpy.types.AddonPreferences):
 
 
 def core_path(context):
+    """The Core path preference as an absolute path, or "" when empty.
+
+    The file browser may write a blend-relative path ("//...") or the user may
+    type "~"; subprocess cannot start either as typed.
+    """
     addon = context.preferences.addons.get(__package__)
-    return addon.preferences.core_path if addon else ""
+    value = (addon.preferences.core_path if addon else "").strip()
+    if not value:
+        return ""
+    return os.path.expanduser(bpy.path.abspath(value))
 
 
 CLASSES = [CopilotPreferences]

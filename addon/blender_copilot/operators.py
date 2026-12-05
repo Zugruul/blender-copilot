@@ -45,36 +45,63 @@ def _add(entry):
 
 def _redraw():
     for window in bpy.context.window_manager.windows:
-        for area in window.screen.areas:
+        screen = window.screen
+        if screen is None:
+            continue
+        for area in screen.areas:
             if area.type in ("VIEW_3D", "PROPERTIES"):
                 area.tag_redraw()
 
 
-def _poll():
-    """bpy.app.timers callback: the only place where replies touch bpy."""
-    client = STATE.client
-    if client is None:
-        STATE.timer_running = False
-        return None
+def _handle(event):
+    STATE.questions.pop(event["id"], None)
+    if event["kind"] != "reply":
+        _add({"role": "error", "text": event["text"], "meta": "", "show_me_tab": None})
+        return
+    reply = event["reply"]
+    is_error = reply.get("source") == "error"
+    plan = plan_highlight(reply.get("highlight"))
+    _add({
+        "role": "error" if is_error else "copilot",
+        "text": reply.get("text", ""),
+        "meta": format_usage(reply),
+        "show_me_tab": plan["show_me_tab"],
+    })
+    if not is_error:
+        highlight.apply(reply.get("highlight"))
+
+
+def _poll_once(client):
     for event in client.poll():
-        STATE.questions.pop(event["id"], None)
-        if event["kind"] == "reply":
-            reply = event["reply"]
-            is_error = reply.get("source") == "error"
-            plan = plan_highlight(reply.get("highlight"))
-            _add({
-                "role": "error" if is_error else "copilot",
-                "text": reply.get("text", ""),
-                "meta": format_usage(reply),
-                "show_me_tab": plan["show_me_tab"],
-            })
-            if not is_error:
-                highlight.apply(reply.get("highlight"))
-        else:
-            _add({"role": "error", "text": event["text"], "meta": "", "show_me_tab": None})
-    _redraw()
-    if client.pending():
-        return POLL_INTERVAL_S
+        # One bad event must not drop the others.
+        try:
+            _handle(event)
+        except Exception as exc:
+            print("blender_copilot: reply timer error: {}".format(exc))
+    try:
+        _redraw()
+    except Exception as exc:
+        print("blender_copilot: redraw error: {}".format(exc))
+
+
+def _poll():
+    """bpy.app.timers callback: the only place where replies touch bpy.
+
+    It never raises: Blender drops a timer whose callback raises, and the
+    panel would then wait forever. It keeps running while requests wait, so
+    the 25 s reply timeout in CoreClient.poll() still fires.
+    """
+    client = STATE.client
+    try:
+        if client is not None:
+            _poll_once(client)
+    except Exception as exc:
+        print("blender_copilot: reply timer error: {}".format(exc))
+    try:
+        if client is not None and client.pending():
+            return POLL_INTERVAL_S
+    except Exception as exc:
+        print("blender_copilot: reply timer error: {}".format(exc))
     STATE.timer_running = False
     return None
 
