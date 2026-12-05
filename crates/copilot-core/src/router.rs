@@ -37,6 +37,16 @@ const TARGET_WORDS: &[&str] = &[
     "bones",
     "curve",
     "curves",
+    "origin",
+    "pivot",
+    "cursor",
+    "texture",
+    "textures",
+    "image",
+    "images",
+    "scene",
+    "scenes",
+    "animation",
 ];
 
 /// The mode an intent needs.
@@ -214,7 +224,12 @@ const INTENTS: &[Intent] = &[
     Intent {
         id: "join",
         title: "Join objects",
-        phrases: &["join", "combine objects", "merge objects"],
+        phrases: &[
+            "join objects",
+            "join two objects",
+            "combine objects",
+            "merge objects",
+        ],
         mode: ModeNeed::Object,
         keys: &["Ctrl", "J"],
         steps: "Select the objects, the target last (active), press Ctrl+J.",
