@@ -1,0 +1,122 @@
+"""Maps a reply's highlight to what the addon draws, and formats panel text. No bpy."""
+
+import textwrap
+
+CLEAR_AFTER_S = 8.0
+
+TAB_NAMES = {
+    "TOOL": "Tool",
+    "RENDER": "Render",
+    "OUTPUT": "Output",
+    "SCENE": "Scene",
+    "WORLD": "World",
+    "COLLECTION": "Collection",
+    "OBJECT": "Object",
+    "CONSTRAINT": "Object Constraint",
+    "MODIFIER": "Modifier",
+    "DATA": "Data",
+    "MATERIAL": "Material",
+    "TEXTURE": "Texture",
+    "PARTICLES": "Particles",
+    "PHYSICS": "Physics",
+}
+
+TAB_ICONS = {
+    "OBJECT": "orange square",
+    "MODIFIER": "wrench",
+    "DATA": "green triangle",
+    "MATERIAL": "red sphere",
+}
+
+EDITOR_NAMES = {
+    "VIEW_3D": "3D Viewport",
+    "PROPERTIES": "Properties editor",
+    "OUTLINER": "Outliner",
+    "NODE_EDITOR": "node editor",
+    "IMAGE_EDITOR": "Image Editor",
+    "TEXT_EDITOR": "Text Editor",
+    "DOPESHEET_EDITOR": "Dope Sheet",
+    "GRAPH_EDITOR": "Graph Editor",
+}
+
+
+def _empty():
+    return {"label": None, "status": None, "ring": False, "outline": None, "show_me_tab": None}
+
+
+def _title(identifier):
+    return identifier.replace("_", " ").title()
+
+
+def _keys(highlight):
+    keys = highlight.get("keys")
+    if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+        return None
+    return " + ".join(keys)
+
+
+def plan_highlight(highlight):
+    """What to draw for a highlight dict from the core. Bad input draws nothing."""
+    plan = _empty()
+    if not isinstance(highlight, dict):
+        return plan
+    kind = highlight.get("kind")
+    if kind in ("key", "viewport_point"):
+        label = _keys(highlight)
+        if label is None:
+            return plan
+        plan["label"] = label
+        plan["status"] = "Copilot: press " + label
+        plan["ring"] = kind == "viewport_point"
+    elif kind == "properties_tab":
+        tab = highlight.get("tab")
+        if not isinstance(tab, str) or not tab:
+            return plan
+        plan["outline"] = {"area_type": "PROPERTIES", "region_type": "NAVIGATION_BAR"}
+        plan["show_me_tab"] = tab
+        name = TAB_NAMES.get(tab, _title(tab))
+        plan["status"] = "Copilot: Properties editor > {} tab".format(name)
+        if tab in TAB_ICONS:
+            plan["status"] += " ({})".format(TAB_ICONS[tab])
+    elif kind == "editor":
+        area_type = highlight.get("area_type")
+        if not isinstance(area_type, str) or not area_type:
+            return plan
+        plan["outline"] = {"area_type": area_type, "region_type": "WINDOW"}
+        plan["status"] = "Copilot: look at the " + EDITOR_NAMES.get(area_type, _title(area_type))
+    return plan
+
+
+def _latency(ms):
+    if ms < 1:
+        return "{:.1f} ms".format(ms)
+    if ms < 1000:
+        return "{:.0f} ms".format(ms)
+    return "{:.2f} s".format(ms / 1000)
+
+
+def format_usage(reply):
+    """One line: source, latency, cost and tokens of a reply."""
+    usage = reply.get("usage") or {}
+    latency = _latency(float(usage.get("latency_ms") or 0.0))
+    cost = usage.get("cost_usd")
+    if cost is None:
+        cost_text = "cost unknown"
+    elif cost == 0:
+        cost_text = "$0"
+    else:
+        cost_text = "${:.4f}".format(cost)
+    if reply.get("source") != "llm":
+        return "{} · {} · {}".format(reply.get("source", "?"), latency, cost_text)
+    tokens = "{} in / {} out".format(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
+    if usage.get("reasoning_tokens"):
+        tokens += " ({} reasoning)".format(usage["reasoning_tokens"])
+    return "LLM {} · {} · {} · {}".format(usage.get("model", "?"), latency, cost_text, tokens)
+
+
+def wrap_text(text, width):
+    """Wraps text for panel labels; keeps the line breaks of the answer."""
+    lines = []
+    for paragraph in text.splitlines():
+        lines.extend(textwrap.wrap(paragraph, max(width, 10)) or [""])
+    return lines if text else []
