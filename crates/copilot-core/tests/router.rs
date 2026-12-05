@@ -194,6 +194,13 @@ fn an_uncovered_target_word_goes_to_the_llm() {
         "rotate the bone",
         "extrude a curve",
         "move the viewport",
+        "how do I move the origin",
+        "move the pivot point",
+        "move the cursor",
+        "scale the texture",
+        "rotate the image",
+        "copy the scene",
+        "join vertices",
     ] {
         let hit = router.route(question, &ctx(Mode::EditMesh));
         assert!(hit.is_none(), "{question:?} gave {hit:?}");
