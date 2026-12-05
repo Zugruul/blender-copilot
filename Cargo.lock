@@ -71,6 +71,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "copilot-cli"
+version = "0.1.0"
+dependencies = [
+ "copilot-core",
+ "serde_json",
+]
+
+[[package]]
 name = "copilot-core"
 version = "0.1.0"
 dependencies = [
