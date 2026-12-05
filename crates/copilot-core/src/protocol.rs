@@ -250,6 +250,8 @@ pub struct LlmJob {
 }
 
 /// What the core does with a request line.
+/// One value per request line, so the size gap does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dispatch {
     /// Write this reply at once.
