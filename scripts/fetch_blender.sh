@@ -18,7 +18,14 @@ DEPS="${DEST}/deps"
 # Ubuntu or WSL does not have. Without root, take them from the system's apt
 # sources into .blender/deps/root; scripts/smoke.sh puts them on LD_LIBRARY_PATH.
 fetch_x11_libs() {
-  if ldconfig -p 2>/dev/null | grep -q 'libSM\.so\.6' || [ -e "${DEPS}/root/usr/lib/x86_64-linux-gnu/libSM.so.6" ]; then
+  # Read the whole list into a variable: "ldconfig -p | grep -q" gets SIGPIPE
+  # under pipefail on a long list. ldconfig is in /sbin, often not on a user PATH.
+  local libs
+  libs="$( { ldconfig -p || /sbin/ldconfig -p; } 2>/dev/null || true)"
+  case "${libs}" in
+    *libSM.so.6*) return 0 ;;
+  esac
+  if [ -e "${DEPS}/root/usr/lib/x86_64-linux-gnu/libSM.so.6" ]; then
     return 0
   fi
   if ! command -v apt-get >/dev/null || ! command -v dpkg-deb >/dev/null; then
