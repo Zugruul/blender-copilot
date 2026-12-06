@@ -39,6 +39,55 @@ const ROWS: &[(&str, &str, usize, bool, &str)] = &[
     // Jewel steps.
     ("add a cylinder", O, 0, true, "add_object"),
     ("merge the top", E, 0, true, "merge"),
+    // Windows newbie demo (docs/validation/v2-findings.md F1-F3), exact words.
+    (
+        "how do I change the shape of the cube?",
+        O,
+        0,
+        true,
+        "toggle_edit_mode",
+    ),
+    (
+        "how do I look at it from the front?",
+        O,
+        0,
+        true,
+        "front_view",
+    ),
+    ("how do I make the middle ring bigger?", E, 0, true, "scale"),
+    (
+        "how do I pick only the bottom corners?",
+        E,
+        0,
+        true,
+        "select_part",
+    ),
+    (
+        "how do I make it pointy at the bottom?",
+        E,
+        0,
+        true,
+        "make_point",
+    ),
+    ("how do I select the top?", E, 0, true, "select_part"),
+    (
+        "how do I take a picture of my gem?",
+        O,
+        0,
+        true,
+        "render_image",
+    ),
+    ("how do I save the picture?", O, 0, true, "save_render"),
+    ("how do I save my work?", O, 0, true, "save_file"),
+    ("front view", O, 0, true, "front_view"),
+    ("box select", E, 0, true, "select_part"),
+    ("save the render", O, 0, true, "save_render"),
+    ("save file", O, 0, true, "save_file"),
+    // Negative rows for the demo words.
+    ("change the shape of the brush", O, 0, true, "llm"),
+    ("look at the front of the camera", O, 0, true, "llm"),
+    ("save the material", O, 0, true, "llm"),
+    ("select the top of the modifier stack", E, 0, true, "llm"),
     // Negative rows: the gap holds a target word or another intent's word.
     ("make the view smaller", E, 0, true, "llm"),
     ("make the texture smaller", E, 0, true, "llm"),
@@ -88,4 +137,43 @@ fn beginner_rows_reach_their_intent() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Every question of the newbie demo reaches a router intent without a key.
+#[test]
+fn every_newbie_demo_question_reaches_the_router_without_a_key() {
+    let demo: &[(&str, &str)] = &[
+        ("how do I change the shape of the cube?", O),
+        ("how do I look at it from the front?", O),
+        ("how do I cut a ring around the middle?", E),
+        ("how do I make a loop cut?", E),
+        ("how do I make the middle ring bigger?", E),
+        ("how do I resize it?", E),
+        ("how do I pick only the bottom corners?", E),
+        ("how do I make it pointy at the bottom?", E),
+        ("how do I merge these corners into one point?", E),
+        ("how do I move the point down?", E),
+        ("how do I select the top?", E),
+        ("how do I make the top smaller?", E),
+        ("how do I leave edit mode?", E),
+        ("how do I make the faces look flat?", O),
+        ("how do I give it a color?", O),
+        ("how do I take a picture of my gem?", O),
+        ("how do I save the picture?", O),
+        ("how do I save my work?", O),
+    ];
+    let mut misses = Vec::new();
+    for (question, mode) in demo {
+        let session = Session::new(KeySource::Fixed(None));
+        match dispatch(&session, &line(1, question, mode)) {
+            Dispatch::Reply(r) => {
+                let v = serde_json::to_value(r).unwrap();
+                if v["source"] != "router" {
+                    misses.push(format!("{question:?}: {}", v["text"]));
+                }
+            }
+            Dispatch::Llm(_) => misses.push(format!("{question:?}: LLM job")),
+        }
+    }
+    assert!(misses.is_empty(), "\n{}", misses.join("\n"));
 }

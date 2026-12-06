@@ -318,3 +318,28 @@ fn the_newest_llm_guide_wins_in_both_finish_orders() {
         );
     }
 }
+
+#[test]
+fn f4_no_key_and_no_intent_answers_at_once_with_did_you_mean() {
+    let s = Session::new(KeySource::Fixed(None));
+    let v = reply(dispatch(
+        &s,
+        &ask_line(1, "how do I round off the corners?", "EDIT_MESH"),
+    ));
+    assert_eq!(v["code"], "missing_key");
+    let text = v["text"].as_str().unwrap();
+    assert!(text.contains("Did you mean: Bevel (Ctrl+B)"), "{text}");
+    assert!(text.contains("setx XAI_API_KEY"), "{text}");
+    // No word in common: no suggestion, the key help stays.
+    let v = reply(dispatch(
+        &s,
+        &ask_line(2, "what is the meaning of life?", "OBJECT"),
+    ));
+    assert_eq!(v["code"], "missing_key");
+    assert!(!v["text"].as_str().unwrap().contains("Did you mean"), "{v}");
+    // With a key the question still goes to the LLM.
+    let _ = job(dispatch(
+        &with_key(),
+        &ask_line(3, "how do I round off the corners?", "EDIT_MESH"),
+    ));
+}

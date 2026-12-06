@@ -1,6 +1,6 @@
 //! Tests for the System 1 keyword router.
 
-use copilot_core::context::{ActiveObject, Button, ContextSnapshot, Mode};
+use copilot_core::context::{ActiveObject, Button, ContextSnapshot, EditCounts, Mode};
 use copilot_core::highlight::Highlight;
 use copilot_core::router::Router;
 
@@ -676,4 +676,147 @@ fn smooth_questions_about_shading_normals_vertices_or_brushes_are_not_subdivisio
             );
         }
     }
+}
+
+// -- Windows newbie demo findings (docs/validation/v2-findings.md) -------------
+
+fn edit_ctx(selected_faces: Option<u32>) -> ContextSnapshot {
+    ContextSnapshot {
+        edit_counts: selected_faces.map(|faces| EditCounts {
+            verts: faces * 4,
+            edges: faces * 4,
+            faces,
+        }),
+        ..ctx_with(Mode::EditMesh, "MESH")
+    }
+}
+
+#[test]
+fn f1_part_words_in_a_row_fill_the_part_slot() {
+    let router = Router::new();
+    let hit = router
+        .route("how do I make the middle ring bigger?", &edit_ctx(Some(1)))
+        .unwrap();
+    assert_eq!(hit.intent_id, "scale");
+    assert!(hit.text.contains("middle ring"), "{}", hit.text);
+    let hit = router
+        .route("how do I pick only the bottom corners?", &edit_ctx(Some(1)))
+        .unwrap();
+    assert_eq!(hit.intent_id, "select_part");
+    assert!(hit.text.contains("bottom corners"), "{}", hit.text);
+}
+
+#[test]
+fn f2_pointy_at_the_bottom_names_the_bottom_face() {
+    let hit = Router::new()
+        .route("how do I make it pointy at the bottom?", &edit_ctx(Some(1)))
+        .unwrap();
+    assert_eq!(hit.intent_id, "make_point");
+    assert!(hit.text.contains("bottom face"), "{}", hit.text);
+    assert!(!hit.text.contains("top"), "{}", hit.text);
+}
+
+#[test]
+fn f3_new_intents_have_their_keys_and_highlights() {
+    let router = Router::new();
+    let o = ctx_with(Mode::Object, "MESH");
+    let front = router
+        .route("how do I look at it from the front?", &o)
+        .unwrap();
+    assert_eq!(front.intent_id, "front_view");
+    assert!(front.text.contains("Numpad 1"), "{}", front.text);
+    let select = router
+        .route("how do I select the top?", &edit_ctx(Some(1)))
+        .unwrap();
+    assert!(
+        select.text.contains("Alt+Z") && select.text.contains("B"),
+        "{}",
+        select.text
+    );
+    let picture = router
+        .route("how do I take a picture of my gem?", &o)
+        .unwrap();
+    assert_eq!(picture.intent_id, "render_image");
+    assert!(picture.text.contains("Output"), "{}", picture.text);
+    let save_render = router.route("how do I save the picture?", &o).unwrap();
+    assert!(
+        save_render.text.contains("Shift+Alt+S"),
+        "{}",
+        save_render.text
+    );
+    let save = router.route("how do I save my work?", &o).unwrap();
+    assert_eq!(save.intent_id, "save_file");
+    assert!(save.text.contains("Ctrl+S"), "{}", save.text);
+    assert_eq!(
+        save.highlight,
+        Highlight::Key {
+            keys: vec!["Ctrl".to_string(), "S".to_string()]
+        }
+    );
+}
+
+#[test]
+fn f5_edit_mode_answers_say_how_to_select_when_nothing_is_selected() {
+    let router = Router::new();
+    let none = router
+        .route("how do I extrude?", &edit_ctx(Some(0)))
+        .unwrap();
+    assert!(none.text.contains("Shift+click"), "{}", none.text);
+    let unknown = router.route("how do I extrude?", &edit_ctx(None)).unwrap();
+    assert!(unknown.text.contains("Shift+click"), "{}", unknown.text);
+    let some = router
+        .route("how do I extrude?", &edit_ctx(Some(1)))
+        .unwrap();
+    assert!(!some.text.contains("Shift+click"), "{}", some.text);
+    // Object Mode answers get no hint.
+    let object = router
+        .route("how do I scale?", &ctx_with(Mode::Object, "MESH"))
+        .unwrap();
+    assert!(!object.text.contains("Shift+click"), "{}", object.text);
+}
+
+#[test]
+fn f7_answers_give_the_key_once() {
+    let router = Router::new();
+    let e = edit_ctx(Some(1));
+    let o = ctx_with(Mode::Object, "MESH");
+    for (question, ctx, key) in [
+        ("how do I extrude?", &e, "E"),
+        ("how do I scale?", &o, "S"),
+        ("how do I bevel?", &e, "Ctrl+B"),
+        ("how do I merge?", &e, "M"),
+        ("shade flat", &o, "Right-click"),
+    ] {
+        let text = router.route(question, ctx).unwrap().text;
+        let count = text.matches(&format!("ress {key}")).count()
+            + text.matches(&format!("{key} the")).count();
+        assert_eq!(count, 1, "{question:?}: {text}");
+    }
+}
+
+#[test]
+fn f8_a_direction_word_names_the_axis_and_the_sign() {
+    let router = Router::new();
+    let e = edit_ctx(Some(1));
+    for (question, axis, sign) in [
+        ("how do I move the point down?", "Z", "-"),
+        ("move it up", "Z", ""),
+        ("move it left", "X", "-"),
+        ("move it to the right", "X", ""),
+    ] {
+        let hit = router.route(question, &e).unwrap();
+        assert_eq!(hit.intent_id, "grab", "{question:?}");
+        assert!(
+            hit.text.contains(&format!("then {axis}")),
+            "{question:?}: {}",
+            hit.text
+        );
+        assert!(
+            hit.text.contains(&format!("type {sign}1")),
+            "{question:?}: {}",
+            hit.text
+        );
+    }
+    let plain = router.route("how do I move it?", &e).unwrap();
+    assert!(plain.text.contains("X, Y or Z"), "{}", plain.text);
 }
