@@ -378,6 +378,8 @@ def _handle(event):
         STATE.totals = reply["totals"]
     if reply.get("guide"):
         _start_guide(reply["guide"])
+        # The panel folds this answer while its guide runs: no steps twice.
+        (streamed if streamed is not None else entry)["guide"] = reply["guide"].get("id")
     if reply.get("session"):
         _refresh_sessions()
     if reply.get("stopped"):

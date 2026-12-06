@@ -39,6 +39,7 @@ LISTEN_LINES = {
 }
 NEXT_QUESTION = "Starts on the next question"
 STOP_SPEECH_ICON = "PAUSE"
+IN_GUIDE = "The steps are in the guide above."
 
 _MARKS = re.compile(r"\*\*|__|`")
 
@@ -338,9 +339,10 @@ def _entry_rows(entry, width):
     return rows
 
 
-def answer_rows(messages, width):
+def answer_rows(messages, width, guide=None):
     """The answer box: the newest question as a one-line head with Show me,
-    then the answers and errors after it."""
+    then the answers and errors after it. The answer that started the
+    running guide folds to one line: the guide shows its steps."""
     if not messages:
         return []
     newest = messages[_newest_start(messages):]
@@ -351,6 +353,11 @@ def answer_rows(messages, width):
                                        width), tab))
         newest = newest[1:]
     for entry in newest:
+        if guide is not None and entry.get("guide") and entry.get("guide") == guide.get("id"):
+            rows.append(("text", IN_GUIDE, ROLE_ICONS["copilot"]))
+            if entry.get("meta"):
+                rows.append(("meta", entry["meta"]))
+            continue
         rows += _entry_rows(entry, width)
     return rows
 
@@ -389,7 +396,7 @@ def rows(view, width):
             text = _one_line(" ".join(clean_text(step.get("text", "")).split()), width - 6)
             out.append(("step", {"n": n, "kind": "CHECKMARK", "caps": [], "text": text,
                                  "state": "done"}))
-    out += answer_rows(view.get("messages") or [], width)
+    out += answer_rows(view.get("messages") or [], width, guide)
     return out
 
 
