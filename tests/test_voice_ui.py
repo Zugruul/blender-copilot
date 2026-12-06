@@ -22,8 +22,11 @@ class _Base:
 class FakeLayout:
     """Records labels, props and operators in drawing order."""
 
-    def __init__(self, log=None, kwargs=None):
+    def __init__(self, log=None, kwargs=None, boxes=None):
         self.log = [] if log is None else log
+        # label text -> the number of the box it is in (None: no box)
+        self.boxes = {} if boxes is None else boxes
+        self.box_id = None
         # name -> the keyword arguments of its prop() or operator() call
         self.kwargs = {} if kwargs is None else kwargs
         self.enabled = True
@@ -31,15 +34,24 @@ class FakeLayout:
         self.alignment = "EXPAND"
 
     def _child(self, *args, **kwargs):
-        child = FakeLayout(self.log, self.kwargs)
+        child = FakeLayout(self.log, self.kwargs, self.boxes)
         # A nested row sits where its parent row puts it.
         child.alignment = self.alignment
+        child.box_id = self.box_id
         return child
 
-    row = column = box = split = _child
+    row = column = split = _child
+
+    def box(self):
+        child = self._child()
+        self.boxes.setdefault("_count", 0)
+        self.boxes["_count"] += 1
+        child.box_id = self.boxes["_count"]
+        return child
 
     def label(self, text="", icon="NONE"):
         self.log.append(("label", text))
+        self.boxes.setdefault(text, self.box_id)
 
     def prop(self, data, name, **kwargs):
         self.log.append(("prop", name))
@@ -460,6 +472,16 @@ class VoiceUiTest(unittest.TestCase):
             "cancelled": False}})
         self.assertIsNone(self.ops.STATE.guide)
         self.assertEqual(self.ops.STATE.messages[-1]["text"], "Guide done: Give it a color")
+
+    def test_done_guide_steps_stay_in_the_guide_box(self):
+        self.ops.STATE.guide = {"id": "g1", "title": "Make a point", "step": 2, "total": 3,
+                                "steps": [{"text": "Go to Edit Mode."}, {"text": "b"},
+                                          {"text": "c"}]}
+        layout = self._draw()
+        header = layout.boxes["2/3 Make a point"]
+        self.assertIsNotNone(header)
+        done = next(t for t in layout.kinds("label") if t.startswith("Go to Edit Mode"))
+        self.assertEqual(layout.boxes[done], header)
 
     def test_a_middle_guide_step_shows_next(self):
         guide = {"id": "g1", "title": "t", "step": 2, "total": 3,
