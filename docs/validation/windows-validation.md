@@ -38,7 +38,7 @@
 | Bug | Cause | Test commit | Fix commit |
 |---|---|---|---|
 | 1. The panel cut long answers in the middle ("…ress E") on a 150 % Windows display. The no-key message lost its key words too. | `panel.py` divided the sidebar width by `preferences.view.ui_scale` (the Resolution Scale only, 1.0). It ignored the OS display scale, so the lines were too long and Blender cut them. | 47b00fd | ac22433: new `panel_wrap_width()` uses `preferences.system.ui_scale` (Resolution Scale times OS DPI) and keeps room for the box and the icon. |
-| 2. "make the cube smoother" had no router intent. With no key it gave the no-key message; with a key it needed a paid LLM call. | No intent for "smooth" / "smoother" / "subdivision surface". | 1681e57 | 2580b81: new `subdivision_surface` intent (any mode) with the Modifier tab highlight. "shade smooth" stays its own intent. |
+| 2. "make the cube smoother" had no router intent. With no key it gave the no-key message; with a key it needed a paid LLM call. | No intent for "smooth" / "smoother" / "subdivision surface". | 1681e57, 18740a4 | 2580b81: new `subdivision_surface` intent (any mode) with the Modifier tab highlight. 86e888c (after review): the intent has no bare "smooth" or "smoothen", and "shade", "shading", "normal(s)" and "brush(es)" stop it, so "shade it smooth", "smooth normals", "smooth vertices" and "smooth brush" do not get a Subdivision Surface answer. |
 | 3. A zip made on Windows had other bytes than a zip made on Linux. The README says the zip is the same on all platforms. | `zipfile.ZipInfo` sets `create_system` from the host (0 on Windows, 3 on Unix). | e5aa13e | e45be98: `create_system = 3` for each entry. The Windows build and the WSL build now have the same SHA256. |
 
 ## README fixes
