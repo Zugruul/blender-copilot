@@ -326,3 +326,26 @@ class WideCapTest(unittest.TestCase):
             self.assertEqual(pm.cap_width(icon), 2, icon)
         for icon in ("EVENT_A", "EVENT_THREEKEY", "EVENT_SHIFT", "EVENT_TAB"):
             self.assertEqual(pm.cap_width(icon), 1, icon)
+
+
+class StripBlockClassTest(unittest.TestCase):
+    """Review 1 finding 2, same class in the addon: a JSON value without an
+    addon key is not the addon block."""
+
+    def test_a_fenced_number_list_stays_when_steps_is_named_later(self):
+        text = 'The counts:\n```\n[1, 2, 3]\n```\nThe "steps" are above.'
+        self.assertEqual(pm.strip_addon_block(text), text)
+
+    def test_json_inside_a_fence_not_for_the_addon_stays(self):
+        text = 'Type this:\n```\n{"a": 1}\n```\nThen press Enter.'
+        self.assertEqual(pm.strip_addon_block(text), text)
+
+    def test_a_bracket_number_line_stays(self):
+        text = 'Do this:\n[1] Select the cube.\n2. Press Tab.'
+        self.assertEqual(pm.strip_addon_block(text), text)
+
+    def test_an_addon_fence_is_still_cut_also_when_it_is_still_open(self):
+        self.assertEqual(pm.strip_addon_block('1. Press E.\n```json\n{"highlight": {'), "1. Press E.")
+        self.assertEqual(pm.strip_addon_block('1. Press E.\n```json'), "1. Press E.")
+        self.assertEqual(pm.strip_addon_block('1. Press E.\n```\n{"steps": []}\n```'),
+                         "1. Press E.")
