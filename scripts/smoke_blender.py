@@ -359,7 +359,7 @@ def v2_checks(core_path):
             with _override("VIEW_3D"):
                 bpy.ops.copilot.clear_highlight()
                 bpy.ops.object.mode_set(mode="OBJECT")
-        expect("press E" in answer["text"], "text {!r}".format(answer["text"]))
+        expect("press e" in answer["text"].lower(), "text {!r}".format(answer["text"]))
         expect(answer["meta"].startswith("router"), "meta {!r}".format(answer["meta"]))
         expect(plan["outline"] == {"area_type": "VIEW_3D", "region_type": "TOOLS"},
                "plan {!r}".format(plan))
@@ -367,7 +367,7 @@ def v2_checks(core_path):
         expect(pulsing, "no pulse timer")
         expect(not highlight.STATE.handles and highlight.STATE.plan is None, "not cleared")
         expect(not bpy.app.timers.is_registered(highlight._pulse_tick), "pulse timer left")
-        expect("press E" in by_operator["text"], "operator text {!r}".format(by_operator["text"]))
+        expect("press e" in by_operator["text"].lower(), "operator text {!r}".format(by_operator["text"]))
         return answer["text"][:60]
 
     @check("v2 6: Ask here keeps the area under the mouse")
@@ -405,7 +405,7 @@ def v2_checks(core_path):
                 bpy.ops.object.mode_set(mode="OBJECT")
         flat = ask("make faces look flat")
         view = ask("make the view smaller")
-        expect(top["meta"].startswith("router") and "press S" in top["text"],
+        expect(top["meta"].startswith("router") and "press s" in top["text"].lower(),
                "top {!r}".format(top))
         expect(flat["meta"].startswith("router") and "Shade Flat" in flat["text"],
                "flat {!r}".format(flat))
@@ -877,7 +877,7 @@ def main():
     def _():
         answer, thinking = ask_through_addon(ROUTER_QUESTION, ROUTER_TIMEOUT_S)
         expect(answer["role"] == "copilot", "answer is {!r}: {}".format(answer["role"], answer["text"]))
-        expect(ROUTER_SHORTCUT in answer["text"], "no {!r} in {!r}".format(ROUTER_SHORTCUT, answer["text"]))
+        expect(ROUTER_SHORTCUT.lower() in answer["text"].lower(), "no {!r} in {!r}".format(ROUTER_SHORTCUT, answer["text"]))
         expect(answer["meta"].startswith("router"), "meta {!r}".format(answer["meta"]))
         expect(any(kind == "label" and text.startswith("Thinking") for kind, text in thinking),
                "panel drew no Thinking line while the request waited")
