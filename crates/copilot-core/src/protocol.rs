@@ -320,11 +320,13 @@ pub fn provider_status(keys: &KeySource) -> Vec<ProviderStatus> {
         .collect()
 }
 
-/// The LLM answers of one provider in this core session.
+/// The LLM answers of one provider and access in this core session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProviderTotal {
     /// The provider.
     pub provider: ProviderId,
+    /// `api` or `cli`: a subscription (cli) answer has no charge.
+    pub access: &'static str,
     /// LLM answers so far.
     pub answers: u64,
     /// Their summed cost in USD (answers without a price count as 0).

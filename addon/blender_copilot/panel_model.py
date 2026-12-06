@@ -537,20 +537,15 @@ def shown_session(sessions, chosen):
     return next((item for item in sessions or () if item.get("active")), None)
 
 
-def is_subscription(info):
-    """True when the session runs on a subscription CLI (no charge per answer)."""
-    return ((info or {}).get("backend") or {}).get("access") == "cli"
-
-
 def details_lines(info, compact_pct, memory, totals):
     """The Details labels under the session drop-down: the full session
-    line, Memory and the session totals (no $ on a subscription)."""
+    line, Memory and the session totals (no $ on a subscription item)."""
     lines = []
     if info is not None:
         lines.append(sm.session_line(info, compact_pct))
     if memory:
         lines.append(memory_line(memory))
-    total = sm.totals_line(totals, subscription=is_subscription(info))
+    total = sm.totals_line(totals)
     if total:
         lines.append(total)
     return lines

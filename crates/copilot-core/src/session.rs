@@ -723,8 +723,9 @@ struct State {
     installed_seq: u64,
     guide: Option<ActiveGuide>,
     guides_started: u64,
-    /// LLM answers per provider in this core session; a reset keeps them.
-    totals: BTreeMap<ProviderId, ProviderTotal>,
+    /// LLM answers per provider and access in this core session; a reset
+    /// keeps them.
+    totals: BTreeMap<(ProviderId, &'static str), ProviderTotal>,
     chats: Vec<Chat>,
     active: Option<String>,
     next_chat: u64,
@@ -735,14 +736,24 @@ struct State {
 }
 
 impl State {
-    /// Adds one LLM answer to its provider's total.
-    fn count(&mut self, provider: ProviderId, cost_usd: Option<f64>, latency_ms: f64) {
-        let total = self.totals.entry(provider).or_insert(ProviderTotal {
-            provider,
-            answers: 0,
-            cost_usd: 0.0,
-            latency_ms: 0.0,
-        });
+    /// Adds one LLM answer to the total of its provider and access.
+    fn count(
+        &mut self,
+        provider: ProviderId,
+        access: &'static str,
+        cost_usd: Option<f64>,
+        latency_ms: f64,
+    ) {
+        let total = self
+            .totals
+            .entry((provider, access))
+            .or_insert(ProviderTotal {
+                provider,
+                access,
+                answers: 0,
+                cost_usd: 0.0,
+                latency_ms: 0.0,
+            });
         total.answers += 1;
         total.cost_usd += cost_usd.unwrap_or(0.0);
         total.latency_ms += latency_ms;
@@ -1636,7 +1647,7 @@ impl Session {
                 Some(_) => Some(0.0),
                 None => answer.usage.cost_usd,
             };
-            state.count(job.choice.provider, billed, latency_ms);
+            state.count(job.choice.provider, extra.access, billed, latency_ms);
             answer.totals = Some(state.totals.values().cloned().collect());
             answer.usage.ttft_ms = extra.ttft_ms;
             answer.usage.access = Some(extra.access);
