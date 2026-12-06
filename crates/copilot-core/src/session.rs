@@ -838,6 +838,18 @@ pub struct Session {
     client: Option<Arc<LlmClient>>,
     /// The Stop flag of each API ask that streams.
     api_stops: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    /// The asks that wait for a CLI check ([`Task::Ask`]).
+    checking: Mutex<HashMap<u64, PendingCheck>>,
+}
+
+/// An ask that waits for its CLI check: Stop sets `stop`; a reset or a
+/// Clear of its session after dispatch ends it as "context cleared".
+#[derive(Debug)]
+struct PendingCheck {
+    stop: Arc<AtomicBool>,
+    epoch: u64,
+    /// The session the ask goes to, with its epoch, when it existed.
+    chat: Option<(String, u64)>,
 }
 
 impl fmt::Debug for Session {
@@ -877,6 +889,7 @@ impl Session {
             cli_env: CliEnv::from_env(),
             client: None,
             api_stops: Mutex::new(HashMap::new()),
+            checking: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1206,7 +1219,28 @@ impl Session {
             };
         if checked.is_none() {
             if let Some(kind) = self.cli_of(backend, auto) {
-                if self.lock().cli_needs_check(kind) {
+                let state = self.lock();
+                let chat = existing
+                    .as_deref()
+                    .and_then(|id| state.chat(id))
+                    .or_else(|| {
+                        state
+                            .chats
+                            .iter()
+                            .find(|c| c.backend == backend && c.model == model)
+                    });
+                // The router still answers at once: only an ask that goes to
+                // the LLM waits for the check.
+                let routed = self.router.route(&question, &context).is_some()
+                    && !(is_follow_up(&question) && chat.is_some_and(|c| !c.memory.is_empty()));
+                if !routed && state.cli_needs_check(kind) {
+                    let pending = PendingCheck {
+                        stop: Arc::new(AtomicBool::new(false)),
+                        epoch: state.epoch,
+                        chat: chat.map(|c| (c.id.clone(), c.epoch)),
+                    };
+                    drop(state);
+                    lock(&self.checking).insert(id, pending);
                     return Dispatch::Task(Task::Ask {
                         id,
                         question,
@@ -1721,6 +1755,10 @@ impl Session {
     /// Stop for an ask: interrupts its running turn or removes it from its
     /// queue. `false` when no CLI session has it.
     pub fn stop(&self, ask: u64) -> bool {
+        if let Some(pending) = lock(&self.checking).get(&ask) {
+            pending.stop.store(true, Ordering::SeqCst);
+            return true;
+        }
         if let Some(flag) = lock(&self.api_stops).get(&ask) {
             flag.store(true, Ordering::SeqCst);
             return true;
@@ -2118,7 +2156,19 @@ impl Session {
                 started,
                 kind,
             } => {
+                if let Some(cancel) = self.check_cancelled(id) {
+                    lock(&self.checking).remove(&id);
+                    emit(stopped_response(id, None, cancel));
+                    return;
+                }
                 self.cli_status(kind, true);
+                let cancelled = self.check_cancelled(id);
+                let pending = lock(&self.checking).remove(&id);
+                if let Some(cancel) = cancelled {
+                    let chat = pending.and_then(|p| p.chat).map(|(chat, _)| chat);
+                    emit(stopped_response(id, chat, cancel));
+                    return;
+                }
                 match self.ask_inner(id, question, *context, target, started, Some(kind)) {
                     Dispatch::Reply(response) => emit(response),
                     Dispatch::Llm(job) if job.cli => self.run_cli(job, emit),
@@ -2129,6 +2179,23 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Why an ask that waits for its CLI check must not run: Stop, or a
+    /// reset or Clear after its dispatch.
+    fn check_cancelled(&self, id: u64) -> Option<String> {
+        let checking = lock(&self.checking);
+        let pending = checking.get(&id)?;
+        if pending.stop.load(Ordering::SeqCst) {
+            return Some("stopped".to_string());
+        }
+        let state = self.lock();
+        let cleared = state.epoch != pending.epoch
+            || pending
+                .chat
+                .as_ref()
+                .is_some_and(|(chat, epoch)| state.chat(chat).is_none_or(|c| c.epoch != *epoch));
+        cleared.then(|| "context cleared".to_string())
     }
 
     /// One "Say OK." turn in a fresh session of its own, then the process
@@ -2234,24 +2301,27 @@ fn chat_label(chat: &Chat) -> String {
 }
 
 /// The answer of an ask that ended without a turn.
+/// The answer of an ask that Stop, Clear or a close ended before it ran.
+fn stopped_response(id: u64, session: Option<String>, reason: String) -> Response {
+    let mut response = error_response(Some(id), &CoreError::Cli(String::new()), 0.0);
+    if let Response::Answer(answer) = &mut response {
+        answer.source = Source::Llm;
+        answer.code = None;
+        answer.text = if reason == "stopped" {
+            String::new()
+        } else {
+            format!("Stopped: {reason}.")
+        };
+        answer.stopped = true;
+        answer.reason = Some(reason);
+        answer.session = session;
+    }
+    response
+}
+
 fn cancelled_response(job: &LlmJob, cancel: Cancel) -> Response {
     match cancel {
-        Cancel::Stopped(reason) => {
-            let mut response = error_response(Some(job.id), &CoreError::Cli(String::new()), 0.0);
-            if let Response::Answer(answer) = &mut response {
-                answer.source = Source::Llm;
-                answer.code = None;
-                answer.text = if reason == "stopped" {
-                    String::new()
-                } else {
-                    format!("Stopped: {reason}.")
-                };
-                answer.stopped = true;
-                answer.reason = Some(reason);
-                answer.session = Some(job.chat.clone());
-            }
-            response
-        }
+        Cancel::Stopped(reason) => stopped_response(job.id, Some(job.chat.clone()), reason),
         Cancel::Dead(reason) => {
             let mut response = error_response(Some(job.id), &CoreError::SessionDead(reason), 0.0);
             if let Response::Answer(answer) = &mut response {

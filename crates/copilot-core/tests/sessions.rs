@@ -1114,7 +1114,10 @@ fn stop_reaches_an_ask_that_waits_for_its_cli_check() {
     let a = answer(&out);
     assert_eq!(a["stopped"], true, "{a}");
     assert!(fake.claude_turns().is_empty(), "no turn after Stop");
-    assert_eq!(sessions(&s)[0]["turns"], 0);
+    assert!(
+        sessions(&s).iter().all(|c| c["turns"] == 0),
+        "no turn is stored"
+    );
 }
 
 #[test]
