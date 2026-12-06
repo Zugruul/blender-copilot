@@ -359,6 +359,7 @@ pub struct CodexSession {
     stop: Arc<AtomicBool>,
     features: Vec<String>,
     mcp_names: Vec<String>,
+    models: Vec<String>,
 }
 
 impl std::fmt::Debug for CodexSession {
@@ -394,6 +395,7 @@ impl CodexSession {
             stop: Arc::new(AtomicBool::new(false)),
             features: Vec::new(),
             mcp_names: Vec::new(),
+            models: Vec::new(),
         }
     }
 
@@ -487,6 +489,7 @@ impl CodexSession {
         })();
         match checks {
             Ok(models) => {
+                self.models = models.iter().map(|(id, _)| id.clone()).collect();
                 let (model, note) = pick_model(&self.wanted_model, &models);
                 if let Some(note) = &note {
                     eprintln!("copilot-core: {note}");
@@ -886,6 +889,10 @@ impl ChatSession for CodexSession {
 
     fn note(&self) -> Option<String> {
         self.note.clone()
+    }
+
+    fn models(&self) -> Vec<String> {
+        self.models.clone()
     }
 }
 

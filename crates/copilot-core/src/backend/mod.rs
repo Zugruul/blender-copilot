@@ -13,16 +13,17 @@
 //! `model_provider`). The core never reads a CLI credential file.
 
 pub mod claude_code;
+pub mod cli;
 pub mod codex;
 pub mod process;
-pub(crate) mod stream;
+pub mod stream;
 
 use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::accounting::TokenCounts;
 use crate::error::CoreError;
@@ -53,7 +54,7 @@ const SECRET_VARS: &[&str] = &[
 ];
 
 /// A subscription CLI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CliKind {
     /// Claude Code (`claude`), for Anthropic.
@@ -361,6 +362,11 @@ pub trait ChatSession: Send {
     /// A note for Settings, for example a model fallback.
     fn note(&self) -> Option<String> {
         None
+    }
+
+    /// The models this CLI offers on this machine, when it reported them.
+    fn models(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 

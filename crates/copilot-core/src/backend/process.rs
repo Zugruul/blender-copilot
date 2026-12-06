@@ -79,9 +79,24 @@ impl LineProcess {
             command.current_dir(dir);
         }
         no_window(&mut command);
-        let mut child = command
-            .spawn()
-            .map_err(|e| CoreError::Cli(format!("cannot start {}: {e}", program_name(program))))?;
+        // A file that another process has just written (a CLI that updates
+        // itself) can be busy for a moment: retry a few times.
+        let mut tries = 0;
+        let mut child = loop {
+            match command.spawn() {
+                Ok(child) => break child,
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 5 => {
+                    tries += 1;
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => {
+                    return Err(CoreError::Cli(format!(
+                        "cannot start {}: {e}",
+                        program_name(program)
+                    )))
+                }
+            }
+        };
         let (tx, lines) = mpsc::channel();
         if let Some(stdout) = child.stdout.take() {
             thread::spawn(move || {

@@ -61,27 +61,71 @@ impl fmt::Debug for Turn {
 }
 
 /// The turns of one session.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Conversation {
     turns: VecDeque<(u64, Turn)>,
+    max_turns: usize,
+    budget: usize,
+}
+
+impl Default for Conversation {
+    fn default() -> Self {
+        Conversation::with_limits(MAX_TURNS, TOKEN_BUDGET)
+    }
 }
 
 impl Conversation {
-    /// An empty conversation.
+    /// An empty conversation with the default limits.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// An empty conversation that keeps at most `max_turns` turns and
+    /// `budget` estimated tokens.
+    pub fn with_limits(max_turns: usize, budget: usize) -> Self {
+        Conversation {
+            turns: VecDeque::new(),
+            max_turns: max_turns.max(1),
+            budget: budget.max(1),
+        }
+    }
+
+    /// The token budget.
+    pub fn budget(&self) -> usize {
+        self.budget
+    }
+
+    /// Changes the limits; the oldest turns go when the memory is over them.
+    pub fn set_limits(&mut self, max_turns: usize, budget: usize) {
+        self.max_turns = max_turns.max(1);
+        self.budget = budget.max(1);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.turns.len() > self.max_turns || self.tokens() > self.budget {
+            self.turns.pop_front();
+        }
+    }
+
     /// Stores a turn at its ask sequence number, then trims.
     pub fn insert(&mut self, seq: u64, mut turn: Turn) {
-        if turn.tokens() > TOKEN_BUDGET {
-            turn.cut_to(TOKEN_BUDGET);
+        if turn.tokens() > self.budget {
+            turn.cut_to(self.budget);
         }
         let at = self.turns.partition_point(|(s, _)| *s <= seq);
         self.turns.insert(at, (seq, turn));
-        while self.turns.len() > MAX_TURNS || self.tokens() > TOKEN_BUDGET {
-            self.turns.pop_front();
-        }
+        self.trim();
+    }
+
+    /// The turns with their ask sequence numbers, oldest question first.
+    pub fn entries(&self) -> Vec<(u64, Turn)> {
+        self.turns.iter().cloned().collect()
+    }
+
+    /// Drops the turns asked before `seq`.
+    pub fn drop_before(&mut self, seq: u64) {
+        self.turns.retain(|(s, _)| *s >= seq);
     }
 
     /// The turns, oldest question first.

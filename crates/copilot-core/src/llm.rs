@@ -53,6 +53,21 @@ where done_when is optional and C is one of {\"mode\":\"EDIT_MESH\"}, \
 {\"selected_verts\":{\"min\":1,\"max\":null}}, {\"operator_ran_since\":[\"MESH_OT_merge\"]}, \
 {\"properties_tab\":\"MATERIAL\"} or {\"materials\":{\"min\":1}}.";
 
+/// The system prompt of every LLM question.
+pub fn system_prompt() -> &'static str {
+    SYSTEM_PROMPT
+}
+
+/// The system prompt of a CLI session: the tutor prompt, plus how the
+/// replay and the scene come in a live context.
+pub fn cli_system_prompt() -> String {
+    format!(
+        "{SYSTEM_PROMPT} Earlier turns may come first in a History: block (with an optional \
+         Memory: summary); treat them as the conversation so far. Each question comes with a \
+         Context: line, the current Blender state."
+    )
+}
+
 /// An HTTP reply: status and body text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpReply {
@@ -312,6 +327,33 @@ impl LlmClient {
             tokens: reply.tokens,
             steps,
         })
+    }
+}
+
+impl LlmClient {
+    /// One request with its own system prompt and one user text (for a
+    /// compaction summary); the reply text.
+    pub fn complete_text(
+        &self,
+        provider: ProviderId,
+        model: &str,
+        system: &str,
+        text: &str,
+    ) -> Result<String, CoreError> {
+        let client = self
+            .providers
+            .iter()
+            .find(|p| p.id() == provider)
+            .ok_or_else(|| CoreError::BadRequest("no client for this provider".to_string()))?;
+        let request = ChatRequest {
+            model: model.to_string(),
+            system: system.to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: text.to_string(),
+            }],
+        };
+        Ok(client.complete(&request)?.text)
     }
 }
 

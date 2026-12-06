@@ -78,3 +78,100 @@ impl TurnClock {
         Ok(total.min(phase).min(TICK))
     }
 }
+
+/// Holds back the highlight JSON line of a streaming answer, so it never
+/// shows in the panel and is never spoken.
+///
+/// Text of a line streams at once, unless the line starts with `{` or a
+/// code fence. Such a line is held until it ends: a `{"highlight": ...}`
+/// line is dropped, a fence line waits for the next line (fences around
+/// the highlight line are dropped), any other line shows at its end.
+#[derive(Debug, Default, Clone)]
+pub struct DeltaFilter {
+    pending: String,
+    fences: String,
+    mode: LineMode,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LineMode {
+    /// Only whitespace so far.
+    #[default]
+    Undecided,
+    /// The line streams.
+    Streaming,
+    /// The line is held until it ends.
+    Held,
+}
+
+fn is_highlight_line(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line.trim())
+        .ok()
+        .is_some_and(|v| v.get("highlight").is_some())
+}
+
+fn is_fence(line: &str) -> bool {
+    line.trim_start().starts_with("```")
+}
+
+impl DeltaFilter {
+    /// Adds a delta; returns the text that may show now.
+    pub fn push(&mut self, delta: &str) -> String {
+        let mut out = String::new();
+        for c in delta.chars() {
+            if c == '\n' {
+                match self.mode {
+                    LineMode::Undecided => {
+                        out.push_str(&std::mem::take(&mut self.fences));
+                        out.push_str(&std::mem::take(&mut self.pending));
+                        out.push('\n');
+                    }
+                    LineMode::Streaming => out.push('\n'),
+                    LineMode::Held => {
+                        let line = std::mem::take(&mut self.pending);
+                        if is_highlight_line(&line) {
+                        } else if is_fence(&line) {
+                            self.fences.push_str(&line);
+                            self.fences.push('\n');
+                        } else {
+                            out.push_str(&std::mem::take(&mut self.fences));
+                            out.push_str(&line);
+                            out.push('\n');
+                        }
+                    }
+                }
+                self.mode = LineMode::Undecided;
+                continue;
+            }
+            match self.mode {
+                LineMode::Undecided => {
+                    self.pending.push(c);
+                    if !c.is_whitespace() {
+                        if c == '{' || c == '`' {
+                            self.mode = LineMode::Held;
+                        } else {
+                            self.mode = LineMode::Streaming;
+                            out.push_str(&std::mem::take(&mut self.fences));
+                            out.push_str(&std::mem::take(&mut self.pending));
+                        }
+                    }
+                }
+                LineMode::Streaming => out.push(c),
+                LineMode::Held => self.pending.push(c),
+            }
+        }
+        out
+    }
+
+    /// The end of the stream: a held line that is not the highlight line
+    /// or a fence shows now.
+    pub fn finish(&mut self) -> String {
+        let line = std::mem::take(&mut self.pending);
+        let fences = std::mem::take(&mut self.fences);
+        let mode = std::mem::take(&mut self.mode);
+        match mode {
+            LineMode::Held if !is_highlight_line(&line) && !is_fence(&line) => fences + &line,
+            _ => String::new(),
+        }
+    }
+}
