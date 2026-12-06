@@ -412,6 +412,26 @@ class VoiceUiTest(unittest.TestCase):
                 room = log[i + 1][0] == "separator"
                 self.assertEqual(room, log[i][1] in wide, (combo, log[i][1]))
 
+    def test_settings_show_no_dollar_for_a_subscription_session(self):
+        self.ops.STATE.session = "s2"
+        self.ops.STATE.sessions = [
+            {"session": "s1", "state": "dead", "backend": {"provider": "xai", "access": "api"}},
+            {"session": "s2", "state": "ready", "active": True,
+             "backend": {"provider": "anthropic", "access": "cli"}}]
+        self.ops.STATE.totals = [{"provider": "anthropic", "answers": 1, "cost_usd": 0.0012,
+                                  "latency_ms": 6654.0}]
+        layout = FakeLayout()
+        op = self.ops.COPILOT_OT_settings()
+        op.layout = layout
+        with mock.patch.object(self.prefs, "addon_prefs",
+                               return_value=types.SimpleNamespace(**self.sm.DEFAULTS)):
+            op.draw(mock.MagicMock())
+        totals = [t for t in layout.kinds("label") if t.startswith("Session: ")]
+        self.assertTrue(totals, layout.kinds("label"))
+        self.assertFalse([t for t in totals if "$" in t], totals)
+        self.assertIs(self.panel.pm.shown_session(self.ops.STATE.sessions, "s2"),
+                      self.ops.STATE.sessions[1])
+
     def test_the_listen_tooltip_says_the_state(self):
         texts = set()
         for listen in ("idle", "starting", "listening", "transcribing"):
