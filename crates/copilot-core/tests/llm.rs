@@ -1,4 +1,5 @@
-//! Tests for the xAI LLM client, with a fake transport (no network).
+//! Tests for the LLM facade with the xAI provider, with a fake transport (no
+//! network). The other providers are in `providers.rs`.
 
 use std::sync::{Arc, Mutex};
 
@@ -6,9 +7,11 @@ use copilot_core::context::{ContextSnapshot, Mode};
 use copilot_core::error::CoreError;
 use copilot_core::highlight::Highlight;
 use copilot_core::llm::{
-    parse_reply, split_highlight, HttpReply, KeySource, LlmClient, Transport, XAI_RESPONSES_URL,
+    parse_reply, split_highlight, HttpReply, KeySource, LlmAnswer, LlmChoice, LlmClient, Transport,
+    XAI_RESPONSES_URL,
 };
 use copilot_core::memory::Turn;
+use copilot_core::provider::ProviderId;
 
 #[derive(Default)]
 struct Seen {
@@ -24,10 +27,20 @@ struct FakeTransport {
 }
 
 impl Transport for FakeTransport {
-    fn post_json(&self, url: &str, api_key: &str, body: &str) -> Result<HttpReply, CoreError> {
+    fn post_json(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &str,
+    ) -> Result<HttpReply, CoreError> {
         let mut seen = self.seen.lock().unwrap();
         seen.url = url.to_string();
-        seen.key = api_key.to_string();
+        seen.key = headers
+            .iter()
+            .find(|(name, _)| *name == "Authorization")
+            .and_then(|(_, value)| value.strip_prefix("Bearer "))
+            .unwrap_or_default()
+            .to_string();
         seen.body = body.to_string();
         seen.calls += 1;
         self.reply.clone()
@@ -59,12 +72,27 @@ fn make_client(
         reply,
         seen: Arc::clone(&seen),
     };
-    let client = LlmClient::new(
-        Box::new(transport),
-        "grok-4.3",
+    let client = LlmClient::with_transport(
+        Arc::new(transport),
         KeySource::Fixed(key.map(str::to_string)),
     );
     (client, seen)
+}
+
+fn xai() -> LlmChoice {
+    LlmChoice {
+        provider: ProviderId::Xai,
+        model: "grok-4.3".to_string(),
+    }
+}
+
+/// Asks xAI (grok-4.3) without history.
+fn ask(
+    client: &LlmClient,
+    question: &str,
+    context: &ContextSnapshot,
+) -> Result<LlmAnswer, CoreError> {
+    client.ask(&xai(), question, context, &[])
 }
 
 fn ok(body: &str) -> Result<HttpReply, CoreError> {
@@ -85,18 +113,18 @@ fn snapshot() -> ContextSnapshot {
 #[test]
 fn missing_key_gives_the_plan_message_and_no_call() {
     let (client, seen) = make_client(ok(OK_BODY), None);
-    let err = client.ask("what is a modifier?", &snapshot()).unwrap_err();
-    assert_eq!(err, CoreError::MissingApiKey);
+    let err = ask(&client, "what is a modifier?", &snapshot()).unwrap_err();
+    assert_eq!(err, CoreError::MissingApiKey(ProviderId::Xai));
     assert_eq!(err.code(), "missing_key");
     assert!(err
         .to_string()
-        .starts_with("Set XAI_API_KEY to enable open questions. Shortcut answers still work."));
+        .contains("set XAI_API_KEY to enable open questions. Shortcut answers still work."));
     assert_eq!(seen.lock().unwrap().calls, 0);
 
     let (client, _) = client_with_empty_key();
     assert_eq!(
-        client.ask("q", &snapshot()).unwrap_err(),
-        CoreError::MissingApiKey
+        ask(&client, "q", &snapshot()).unwrap_err(),
+        CoreError::MissingApiKey(ProviderId::Xai)
     );
 }
 
@@ -107,7 +135,7 @@ fn client_with_empty_key() -> (LlmClient, Arc<Mutex<Seen>>) {
 #[test]
 fn request_goes_to_the_responses_api_with_store_false() {
     let (client, seen) = make_client(ok(OK_BODY), Some("secret-key-123"));
-    client.ask("what is a modifier?", &snapshot()).unwrap();
+    ask(&client, "what is a modifier?", &snapshot()).unwrap();
     let seen = seen.lock().unwrap();
     assert_eq!(seen.url, XAI_RESPONSES_URL);
     assert_eq!(XAI_RESPONSES_URL, "https://api.x.ai/v1/responses");
@@ -128,7 +156,7 @@ fn request_goes_to_the_responses_api_with_store_false() {
 #[test]
 fn reply_is_parsed_into_text_highlight_and_usage() {
     let (client, _) = make_client(ok(OK_BODY), Some("k"));
-    let answer = client.ask("q", &snapshot()).unwrap();
+    let answer = ask(&client, "q", &snapshot()).unwrap();
     assert_eq!(
         answer.text,
         "Open the Properties editor.\nClick the wrench tab."
@@ -150,17 +178,23 @@ fn reply_is_parsed_into_text_highlight_and_usage() {
 #[test]
 fn http_errors_map_to_plan_messages() {
     for (status, text) in [
-        (401, "xAI API error 401: check XAI_API_KEY"),
-        (429, "xAI API error 429: rate limit, wait and retry"),
-        (503, "xAI API error 503: xAI service error"),
+        (401, "xAI (Grok) API error 401: check XAI_API_KEY"),
+        (429, "xAI (Grok) API error 429: rate limit, wait and retry"),
+        (503, "xAI (Grok) API error 503: service error"),
     ] {
         let reply = Ok(HttpReply {
             status,
             body: "{}".into(),
         });
         let (client, _) = make_client(reply, Some("k"));
-        let err = client.ask("q", &snapshot()).unwrap_err();
-        assert_eq!(err, CoreError::Http { status });
+        let err = ask(&client, "q", &snapshot()).unwrap_err();
+        assert_eq!(
+            err,
+            CoreError::Http {
+                provider: ProviderId::Xai,
+                status
+            }
+        );
         assert_eq!(err.code(), "http");
         assert_eq!(err.to_string(), text);
     }
@@ -169,18 +203,18 @@ fn http_errors_map_to_plan_messages() {
 #[test]
 fn transport_errors_pass_through() {
     let (client, _) = make_client(Err(CoreError::Timeout), Some("k"));
-    let err = client.ask("q", &snapshot()).unwrap_err();
+    let err = ask(&client, "q", &snapshot()).unwrap_err();
     assert_eq!(err.code(), "timeout");
     assert_eq!(
         err.to_string(),
-        "Timeout after 20 s: the xAI API did not answer. Shortcut answers still work."
+        "Timeout after 20 s: the LLM provider did not answer. Shortcut answers still work."
     );
     let (client, _) = make_client(Err(CoreError::Network("dns".into())), Some("k"));
-    let err = client.ask("q", &snapshot()).unwrap_err();
+    let err = ask(&client, "q", &snapshot()).unwrap_err();
     assert_eq!(err.code(), "network");
     assert!(err
         .to_string()
-        .starts_with("No network: cannot reach api.x.ai"));
+        .starts_with("No network: cannot reach the LLM provider"));
 }
 
 #[test]
@@ -241,9 +275,7 @@ fn history_goes_before_the_question_in_order() {
     ];
     let mut context = snapshot();
     context.op_seq = 77;
-    client
-        .ask_with_history("and then?", &context, &history)
-        .unwrap();
+    client.ask(&xai(), "and then?", &context, &history).unwrap();
     let seen = seen.lock().unwrap();
     let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
     let input = body["input"].as_array().unwrap();
@@ -267,9 +299,9 @@ fn history_goes_before_the_question_in_order() {
 
 #[test]
 fn has_key_reads_presence_only() {
-    assert!(KeySource::Fixed(Some("k".into())).has_key());
-    assert!(!KeySource::Fixed(Some("  ".into())).has_key());
-    assert!(!KeySource::Fixed(None).has_key());
+    assert!(KeySource::Fixed(Some("k".into())).has_key(ProviderId::Xai));
+    assert!(!KeySource::Fixed(Some("  ".into())).has_key(ProviderId::Xai));
+    assert!(!KeySource::Fixed(None).has_key(ProviderId::Anthropic));
 }
 
 #[test]
@@ -315,9 +347,12 @@ fn a_bad_region_type_or_an_unknown_kind_gives_none() {
 
 #[test]
 fn the_missing_key_text_tells_windows_users_how_to_set_it() {
-    let text = CoreError::MissingApiKey.to_string();
+    let text = CoreError::MissingApiKey(ProviderId::Xai).to_string();
     assert!(
-        text.starts_with("Set XAI_API_KEY to enable open questions. Shortcut answers still work."),
+        text.starts_with(
+            "No API key for xAI (Grok): set XAI_API_KEY to enable open questions. Shortcut \
+             answers still work."
+        ),
         "{text}"
     );
     assert!(

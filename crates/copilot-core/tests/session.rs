@@ -5,6 +5,7 @@ use copilot_core::error::CoreError;
 use copilot_core::highlight::Highlight;
 use copilot_core::llm::{KeySource, LlmAnswer};
 use copilot_core::protocol::{dispatch, Dispatch, LlmJob};
+use copilot_core::provider::ProviderId;
 use copilot_core::session::Session;
 use serde_json::{json, Value};
 
@@ -36,6 +37,7 @@ fn llm_ok(text: &str) -> Result<LlmAnswer, CoreError> {
     Ok(LlmAnswer {
         text: text.to_string(),
         highlight: Highlight::None,
+        provider: ProviderId::Xai,
         model: "grok-4.3".into(),
         tokens: Default::default(),
         cost_usd: Some(0.001),
@@ -342,4 +344,123 @@ fn f4_no_key_and_no_intent_answers_at_once_with_did_you_mean() {
         &with_key(),
         &ask_line(3, "how do I round off the corners?", "EDIT_MESH"),
     ));
+}
+
+// -- Providers -------------------------------------------------------------------
+
+fn ask_with(id: u64, question: &str, provider: &str, model: Option<&str>) -> String {
+    let mut line = json!({"v": 2, "id": id, "type": "ask", "question": question,
+        "context": {"mode": "OBJECT"}, "llm": {"provider": provider}});
+    if let Some(model) = model {
+        line["llm"]["model"] = json!(model);
+    }
+    line.to_string()
+}
+
+fn only_anthropic() -> Session {
+    Session::new(KeySource::Only(vec![(ProviderId::Anthropic, "k".into())]))
+}
+
+#[test]
+fn the_llm_job_carries_the_chosen_provider_and_model() {
+    let s = only_anthropic();
+    let j = job(dispatch(
+        &s,
+        &ask_with(
+            1,
+            "why is my normal map inverted?",
+            "anthropic",
+            Some("claude-sonnet-5-5"),
+        ),
+    ));
+    assert_eq!(j.choice.provider, ProviderId::Anthropic);
+    assert_eq!(j.choice.model, "claude-sonnet-5-5");
+}
+
+#[test]
+fn no_key_for_the_chosen_provider_names_it_and_the_router_still_answers() {
+    let s = only_anthropic();
+    let v = reply(dispatch(
+        &s,
+        &ask_with(1, "why is my normal map inverted?", "openai", None),
+    ));
+    assert_eq!(v["code"], "missing_key");
+    let text = v["text"].as_str().unwrap();
+    assert!(
+        text.contains("OpenAI") && text.contains("OPENAI_API_KEY"),
+        "{text}"
+    );
+    let v = reply(dispatch(
+        &s,
+        &ask_with(2, "how do I extrude?", "openai", None),
+    ));
+    assert_eq!(v["source"], "router");
+}
+
+#[test]
+fn an_unknown_provider_is_a_bad_request() {
+    let v = reply(dispatch(&with_key(), &ask_with(1, "why?", "gemini", None)));
+    assert_eq!(v["code"], "bad_request");
+}
+
+#[test]
+fn status_lists_each_provider_with_its_key_state_and_models_but_no_key() {
+    let s = Session::new(KeySource::Only(vec![(
+        ProviderId::Xai,
+        "secret-xyz".into(),
+    )]));
+    let v = reply(dispatch(&s, r#"{"v":2,"type":"status","id":7}"#));
+    assert_eq!(v["type"], "status");
+    assert_eq!(v["id"], 7);
+    let providers = v["providers"].as_array().unwrap();
+    let ids: Vec<&str> = providers
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["xai", "anthropic", "openai"]);
+    let keys: Vec<bool> = providers
+        .iter()
+        .map(|p| p["key"].as_bool().unwrap())
+        .collect();
+    assert_eq!(keys, [true, false, false]);
+    assert_eq!(providers[1]["env_var"], "ANTHROPIC_API_KEY");
+    assert_eq!(providers[1]["default_model"], "claude-haiku-5-5");
+    assert!(providers[2]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m == "gpt-6-luna"));
+    assert!(!v.to_string().contains("secret-xyz"));
+}
+
+#[test]
+fn llm_answers_carry_session_totals_per_provider() {
+    let s = Session::new(KeySource::Fixed(Some("k".into())));
+    let a = job(dispatch(
+        &s,
+        &ask_with(1, "why is the sky blue in eevee?", "xai", None),
+    ));
+    s.finish_llm(a, llm_ok("one"), 100.0);
+    let b = job(dispatch(
+        &s,
+        &ask_with(2, "why is my render black?", "anthropic", None),
+    ));
+    let mut answer = llm_ok("two").unwrap();
+    answer.provider = ProviderId::Anthropic;
+    answer.model = "claude-haiku-5-5".into();
+    answer.cost_usd = Some(0.0005);
+    let v = serde_json::to_value(s.finish_llm(b, Ok(answer), 300.0)).unwrap();
+    let totals = v["totals"].as_array().unwrap();
+    assert_eq!(totals.len(), 2, "{v}");
+    assert_eq!(totals[0]["provider"], "xai");
+    assert_eq!(totals[0]["answers"], 1);
+    assert!((totals[0]["cost_usd"].as_f64().unwrap() - 0.001).abs() < 1e-12);
+    assert_eq!(totals[1]["provider"], "anthropic");
+    assert!((totals[1]["latency_ms"].as_f64().unwrap() - 300.0).abs() < 1e-9);
+    assert_eq!(v["usage"]["provider"], "anthropic");
+    // A reset starts a new chat but keeps the session totals.
+    s.reset();
+    let c = job(dispatch(&s, &ask_with(3, "why is it slow?", "xai", None)));
+    let v = serde_json::to_value(s.finish_llm(c, llm_ok("three"), 50.0)).unwrap();
+    assert_eq!(v["totals"][0]["answers"], 2);
 }

@@ -5,6 +5,7 @@ use copilot_core::error::CoreError;
 use copilot_core::highlight::Highlight;
 use copilot_core::llm::{KeySource, LlmAnswer};
 use copilot_core::protocol::{dispatch, llm_response, Dispatch, MIN_PROTOCOL, PROTOCOL_VERSION};
+use copilot_core::provider::ProviderId;
 use copilot_core::session::Session;
 use serde_json::{json, Value};
 
@@ -178,6 +179,7 @@ fn llm_results_become_answer_lines() {
         highlight: Highlight::PropertiesTab {
             tab: "MODIFIER".into(),
         },
+        provider: ProviderId::Xai,
         model: "grok-4.3".into(),
         tokens: Default::default(),
         cost_usd: Some(0.002),
@@ -192,12 +194,17 @@ fn llm_results_become_answer_lines() {
     assert_eq!(v["usage"]["cost_usd"], 0.002);
     assert_eq!(v["highlight"]["tab"], "MODIFIER");
 
-    let v = serde_json::to_value(llm_response(12, Err(CoreError::MissingApiKey), 0.1)).unwrap();
+    let v = serde_json::to_value(llm_response(
+        12,
+        Err(CoreError::MissingApiKey(ProviderId::Xai)),
+        0.1,
+    ))
+    .unwrap();
     assert_eq!(v["source"], "error");
     assert_eq!(v["code"], "missing_key");
     assert!(v["text"]
         .as_str()
         .unwrap()
-        .starts_with("Set XAI_API_KEY to enable open questions. Shortcut answers still work."));
+        .contains("set XAI_API_KEY to enable open questions. Shortcut answers still work."));
     assert_eq!(v["highlight"]["kind"], "none");
 }
