@@ -256,7 +256,8 @@ fn the_claude_summary_runs_in_a_second_short_lived_process() {
     assert_eq!(argvs.len(), 2);
     assert!(argvs[1]
         .windows(2)
-        .any(|w| w == ["--output-format", "json"]));
+        .any(|w| w == ["--output-format", "stream-json"]));
+    assert!(argvs[1].iter().any(|a| a == "--verbose"));
     assert!(argvs[1].windows(2).any(|w| w == ["--tools", ""]));
     assert!(!fake.claude_turns().iter().any(|t| t.contains("SUMPROMPT")));
 }
@@ -342,9 +343,31 @@ fn the_builtin_chatgpt_url_passes_and_user_endpoints_fail() {
     let mut notify = ok.clone();
     notify["config"]["notify"] = json!(["say"]);
     assert!(check_config(&notify, &names).is_err());
-    let mut mcp = ok;
+    let mut mcp = ok.clone();
     mcp["config"]["mcp_servers"]["aseprite"]["enabled"] = json!(true);
     assert!(check_config(&mcp, &names).is_err());
+    // Plan 2.1: notify must be [] (null is not off).
+    let mut notify_null = ok.clone();
+    notify_null["config"]["notify"] = json!(null);
+    assert!(check_config(&notify_null, &names)
+        .unwrap_err()
+        .contains("notify"));
+    // Only model_providers.openai from a user file is an endpoint.
+    let mut ollama = ok.clone();
+    ollama["config"]["model_providers"] = json!({"ollama": {"base_url": "http://x"}});
+    ollama["origins"]["model_providers.ollama.base_url"] = json!({"name": {"type": "user"}});
+    assert_eq!(check_config(&ollama, &names), Ok(()));
+    // A server whose name is not a bare key cannot be turned off by -c: it
+    // is left to the MCP status check.
+    let both = vec!["aseprite".to_string(), "my.server".to_string()];
+    let mut dotted = ok.clone();
+    dotted["config"]["mcp_servers"]["my.server"] = json!({"enabled": true});
+    assert_eq!(check_config(&dotted, &both), Ok(()));
+    // Every bare-key server of config/read counts, also one that `mcp list`
+    // did not name.
+    let mut extra = ok;
+    extra["config"]["mcp_servers"]["extra"] = json!({"enabled": true});
+    assert!(check_config(&extra, &names).unwrap_err().contains("extra"));
 }
 
 #[test]
@@ -410,6 +433,10 @@ fn a_codex_session_starts_a_locked_ephemeral_thread_and_streams_turns() {
 #[test]
 fn each_codex_check_ends_the_session_with_its_reason() {
     for (mode, reason) in [
+        ("features_fail", "cannot read the Codex features"),
+        ("mcp_fail", "cannot read the Codex MCP servers"),
+        ("dotted_running", "MCP server my.server"),
+        ("notify_null", "notify"),
         ("api_key", "not on the subscription"),
         ("signed_out", "not signed in"),
         ("mcp_running", "MCP server"),
@@ -566,7 +593,173 @@ fn the_codex_summary_runs_in_a_second_short_lived_app_server() {
     assert!(!fake.codex_turns()[0].contains("SUMPROMPT"));
 }
 
+#[test]
+fn a_dotted_mcp_server_that_does_not_run_passes() {
+    let fake = Fake::new("codex", &["--mode", "other_provider"]);
+    let mut s = codex(&fake, "gpt-6-luna");
+    s.warm().unwrap();
+    assert!(!s.is_exec());
+    let r = send(&mut s, "one").0.unwrap();
+    assert!(r.text.starts_with("Answer 1"), "{}", r.text);
+}
+
+#[test]
+fn the_exec_fallback_needs_the_subscription_login() {
+    let fake = Fake::new("codex", &["--mode", "handshake_fail,api_login"]);
+    let mut s = codex(&fake, "gpt-6-luna");
+    let err = s.warm().unwrap_err();
+    assert!(
+        matches!(&err, CoreError::SessionDead(r) if r.contains("not on the subscription")),
+        "{err:?}"
+    );
+    assert!(!fake.argvs().iter().any(|a| a[0] == "exec"));
+}
+
+#[test]
+fn stop_ends_a_codex_exec_turn() {
+    let fake = Fake::new("codex", &["--mode", "handshake_fail,slow_exec"]);
+    let mut s = codex(&fake, "gpt-6-luna");
+    s.warm().unwrap();
+    let stop = s.stop_flag();
+    let stopper = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        stop.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let r = send(&mut s, "long").0.unwrap();
+    stopper.join().unwrap();
+    assert!(r.stopped);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_slow_codex_start_is_a_timeout_and_the_next_start_works() {
+    let fake = Fake::new("codex", &["--mode", "slow_once", "--warm", "2"]);
+    let limits = Limits {
+        warm: Duration::from_millis(800),
+        ..Limits::default()
+    };
+    let mut s = CodexSession::new(fake.path.clone(), "gpt-6-luna", SYSTEM, limits);
+    let err = s.warm().unwrap_err();
+    assert_eq!(err, CoreError::TurnTimeout("warm"));
+    assert!(
+        !matches!(s.state(), SessionState::Dead(_)),
+        "{:?}",
+        s.state()
+    );
+    let r = send(&mut s, "one").0.unwrap();
+    assert!(r.text.starts_with("Answer 1"), "{}", r.text);
+}
+
+#[test]
+fn a_late_turn_start_reply_never_mixes_into_the_next_turn() {
+    let fake = Fake::new(
+        "codex",
+        &["--mode", "slow_turn_start", "--turn-delay", "1.5"],
+    );
+    let limits = Limits {
+        first_token: Duration::from_millis(600),
+        ..Limits::default()
+    };
+    let mut s = CodexSession::new(fake.path.clone(), "gpt-6-luna", SYSTEM, limits);
+    assert_eq!(
+        send(&mut s, "first").0.unwrap_err(),
+        CoreError::TurnTimeout("first token")
+    );
+    thread::sleep(Duration::from_millis(1500));
+    let (r, deltas) = send(&mut s, "second");
+    let r = r.unwrap();
+    assert!(r.text.contains("second"), "{}", r.text);
+    assert!(!deltas.contains("first"), "{deltas}");
+    assert!(s.context_is_new() || r.text.starts_with("Answer 1"));
+}
+
+#[test]
+fn the_codex_summary_runs_the_same_config_checks() {
+    let fake = Fake::new("codex", &["--mode", "user_chatgpt_url"]);
+    let s = codex(&fake, "gpt-6-luna");
+    let err = s.summarizer().summarize("Summarize", "x").unwrap_err();
+    assert!(
+        matches!(&err, CoreError::SessionDead(r) if r.contains("custom endpoint")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_claude_turn_without_an_init_line_ends_the_session() {
+    let fake = Fake::new("claude", &["--mode", "no_init"]);
+    let mut s = claude(&fake, Limits::default());
+    let err = send(&mut s, "one").0.unwrap_err();
+    assert!(
+        matches!(&err, CoreError::SessionDead(r) if r.contains("init")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn the_claude_summary_checks_its_init_line() {
+    let fake = Fake::new("claude", &["--mode", "summary_api_key"]);
+    let s = claude(&fake, Limits::default());
+    let err = s.summarizer().summarize("Summarize", "x").unwrap_err();
+    assert!(matches!(err, CoreError::SessionDead(_)), "{err:?}");
+}
+
+#[test]
+fn a_timed_out_claude_turn_keeps_its_cost_for_the_next_turn() {
+    let fake = Fake::new("claude", &["--mode", "slow_start", "--first", "1.2"]);
+    let limits = Limits {
+        first_token: Duration::from_millis(500),
+        ..Limits::default()
+    };
+    let mut s = claude(&fake, limits);
+    assert!(send(&mut s, "one").0.is_err());
+    // The fake answers after the interrupt with total_cost_usd 0.002; when
+    // the process stays, the next turn's cost holds both turns (0.004).
+    if s.is_live() {
+        let r = send(&mut s, "two").0;
+        if let Ok(r) = r {
+            assert!((r.cost.usd() - 0.004).abs() < 1e-9, "{:?}", r.cost);
+        }
+    }
+}
+
 // -- Process wrapper and redactor --------------------------------------------
+
+#[test]
+fn a_token_cut_at_the_start_of_the_stderr_ring_is_dropped() {
+    let dir = common::tempdir("stderr-cut");
+    let script = dir.join("noisy.py");
+    // The ring keeps the last 4096 bytes. The token starts 4098 bytes before
+    // the end, so the ring starts 2 bytes into it.
+    std::fs::write(
+        &script,
+        "import sys\ntoken = 'sk-ant-oat01-' + 'A' * 40\nrest = ' tail\\n' + 'z' * 100 + '\\nlast line\\n'\nfill = 'y' * (4098 - len(token) - len(rest))\nsys.stderr.write('x' * 500 + '\\n' + token + rest[:6] + fill + rest[6:])\n",
+    )
+    .unwrap();
+    let mut p = LineProcess::spawn(
+        Path::new("python3"),
+        &[script.display().to_string()],
+        None,
+        &[],
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while p.is_alive() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(100));
+    let tail = p.stderr_tail();
+    assert!(tail.contains("last line"), "{tail}");
+    assert!(
+        !tail.contains("AAAAAAAAAA"),
+        "{}",
+        &tail[..80.min(tail.len())]
+    );
+}
 
 #[test]
 fn stderr_is_kept_short_and_masked() {
@@ -619,4 +812,20 @@ fn the_redactor_masks_keys_tokens_and_secrets() {
         redact("press Ctrl+B to bevel", &[]),
         "press Ctrl+B to bevel"
     );
+}
+
+#[test]
+fn a_failed_auth_status_call_is_an_error_not_signed_out() {
+    use copilot_core::backend::cli::cli_status;
+    use copilot_core::backend::CliKind;
+    let fake = Fake::new("claude", &["--mode", "auth_hang"]);
+    let status = cli_status(
+        CliKind::Claude,
+        Some(&fake.path),
+        Duration::from_millis(800),
+    );
+    assert!(status.found);
+    assert!(status.text.starts_with("error:"), "{}", status.text);
+    assert!(status.problem.is_some());
+    assert!(!status.text.contains("not signed in"), "{}", status.text);
 }

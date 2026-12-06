@@ -31,6 +31,23 @@ fn the_highlight_line_never_reaches_the_stream() {
 }
 
 #[test]
+fn the_end_of_the_stream_shows_a_held_last_line_and_its_fence() {
+    let mut filter = DeltaFilter::default();
+    let mut out = filter.push("Code:\n```\nprint(1)\n");
+    out.push_str(&filter.push("```"));
+    out.push_str(&filter.finish());
+    assert_eq!(out, "Code:\n```\nprint(1)\n```");
+    let mut filter = DeltaFilter::default();
+    let mut out = filter.push("Done.\n```json\n");
+    out.push_str(&filter.push("{\"highlight\": {\"kind\": \"none\"}}"));
+    out.push_str(&filter.finish());
+    assert_eq!(
+        out, "Done.\n",
+        "the highlight line and its fence never show"
+    );
+}
+
+#[test]
 fn a_brace_line_that_is_not_the_highlight_shows_at_its_end() {
     let out = feed(&["Use {", "curly} braces\nnext"]);
     assert_eq!(out, "Use {curly} braces\nnext");

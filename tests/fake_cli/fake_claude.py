@@ -20,8 +20,17 @@ Modes:
   api_key       system/init has apiKeySource "ANTHROPIC_API_KEY"
   tools         system/init has a tool, so the session is not locked down
   signed_out    `auth status --json` says loggedIn false
-  no_exit       a summary (--output-format json) run never ends
+  no_exit       a summary run never ends
   crash_second  the first process exits with code 3 in its second turn
+  no_init       a turn has no system/init line before its result
+  summary_api_key  a summary run's init line has apiKeySource "ANTHROPIC_API_KEY"
+  auth_hang     `auth status --json` never ends
+
+Modes combine with commas. --mode-file F reads the modes from the file F at
+each start, when it exists (a test can sign the fake in or out).
+
+A summary run is a run without --input-format: one input on stdin, then the
+init line and the result as stream-json.
 
 --summary-delay S makes a summary run wait S seconds. Before each result the
 log gets {"sent_result": N}.
@@ -61,6 +70,10 @@ def parse(argv):
 
 
 OPTS, ARGS = parse(sys.argv[1:])
+if OPTS.get("mode-file") and os.path.exists(OPTS["mode-file"]):
+    with open(OPTS["mode-file"], encoding="utf-8") as _f:
+        OPTS["mode"] = _f.read().strip() or "normal"
+MODES = set(OPTS["mode"].split(","))
 LOCK = threading.Lock()
 
 
@@ -89,7 +102,9 @@ def status_commands():
         print("2.1.337 (Claude Code)")
         return True
     if ARGS[:2] == ["auth", "status"]:
-        signed_in = OPTS["mode"] != "signed_out"
+        if "auth_hang" in MODES:
+            time.sleep(60)
+        signed_in = "signed_out" not in MODES
         print(json.dumps({"loggedIn": signed_in, "authMethod": "claude.ai" if signed_in else None,
                           "apiProvider": "firstParty", "subscriptionType": "max",
                           "email": "someone@example.com"}))
@@ -98,13 +113,18 @@ def status_commands():
 
 
 def summary_run():
-    """`claude -p --output-format json`: one input on stdin, one result."""
+    """`claude -p --output-format stream-json`: one input on stdin, then the
+    init line and one result."""
     text = sys.stdin.read()
     log({"summary_stdin": text, "system_file": flag_value("--system-prompt-file")})
-    if OPTS["mode"] == "no_exit":
+    if "no_exit" in MODES:
         time.sleep(60)
     if OPTS["summary-delay"]:
         time.sleep(OPTS["summary-delay"])
+    if "stream-json" in ARGS:
+        send({"type": "system", "subtype": "init", "session_id": "s-sum", "tools": [],
+              "mcp_servers": [], "permissionMode": "dontAsk",
+              "apiKeySource": "ANTHROPIC_API_KEY" if "summary_api_key" in MODES else "none"})
     send({"type": "result", "subtype": "success", "is_error": False,
           "result": "SUMMARY of {} chars".format(len(text)),
           "usage": {"input_tokens": 50, "output_tokens": 10}, "total_cost_usd": 0.001})
@@ -115,7 +135,7 @@ def main():
          "cwd_files": sorted(os.listdir("."))})
     if status_commands():
         return
-    if "stream-json" not in ARGS:
+    if "--input-format" not in ARGS:
         summary_run()
         return
     lines = queue.Queue()
@@ -172,33 +192,34 @@ def main():
         interrupted.clear()
         content = msg["message"]["content"]
         last = [l for l in content.splitlines() if l.strip()][-1] if content.strip() else ""
-        send({"type": "system", "subtype": "init", "session_id": "s-fake",
+        if "no_init" not in MODES:
+          send({"type": "system", "subtype": "init", "session_id": "s-fake",
               "model": "claude-haiku-5-5",
-              "tools": ["Bash"] if OPTS["mode"] == "tools" else [],
+              "tools": ["Bash"] if "tools" in MODES else [],
               "mcp_servers": [], "slash_commands": [],
-              "apiKeySource": "ANTHROPIC_API_KEY" if OPTS["mode"] == "api_key" else "none",
+              "apiKeySource": "ANTHROPIC_API_KEY" if "api_key" in MODES else "none",
               "permissionMode": "dontAsk"})
-        if OPTS["mode"] == "slow_start" and OPTS["first"]:
+        if "slow_start" in MODES and OPTS["first"]:
             drain_controls(OPTS["first"])
         answer = "Answer {} to: {}".format(turn, last.replace("Question: ", ""))
         words = [answer, "\n", '{"highlight": {"kind": "none"}}']
-        if OPTS["mode"] == "slow_stream":
+        if "slow_stream" in MODES:
             words = ["part{} ".format(i) for i in range(OPTS["deltas"])] + words
         sent = []
         for index, piece in enumerate(words):
             if interrupted.is_set():
                 break
-            if OPTS["mode"] == "crash":
+            if "crash" in MODES:
                 sys.exit(3)
             marker = (OPTS["log"] or "fake") + ".crashed"
-            if OPTS["mode"] == "crash_second" and turn == 2 and not os.path.exists(marker):
+            if "crash_second" in MODES and turn == 2 and not os.path.exists(marker):
                 open(marker, "w").close()
                 sys.exit(3)
             send({"type": "stream_event", "event": {
                 "type": "content_block_delta", "index": 0,
                 "delta": {"type": "text_delta", "text": piece}}})
             sent.append(piece)
-            if OPTS["mode"] == "stall":
+            if "stall" in MODES:
                 drain_controls(3600)
                 break
             if OPTS["gap"]:
@@ -207,7 +228,7 @@ def main():
                 drain_controls(0)
         stopped = interrupted.is_set()
         total_cost += 0.002
-        error = OPTS["mode"] == "error_result"
+        error = "error_result" in MODES
         log({"sent_result": turn})
         send({"type": "result", "subtype": "error_during_execution" if error else "success",
               "is_error": error, "result": "".join(sent),

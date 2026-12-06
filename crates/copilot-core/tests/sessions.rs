@@ -26,11 +26,25 @@ fn no_key() -> Session {
     session(KeySource::Fixed(None))
 }
 
+/// Sends configure; it is a task (the CLI status calls run off the main
+/// loop). Runs the task; returns the configured line.
 fn configure(s: &Session, settings: Value) -> Value {
+    configure_lines(s, settings)
+        .into_iter()
+        .find(|l| l["type"] == "configured")
+        .expect("no configured line")
+}
+
+/// Every line of a configure: a status line with the CLIs, then configured.
+fn configure_lines(s: &Session, settings: Value) -> Vec<Value> {
     let line = json!({"type": "configure", "id": 1, "sessions": settings}).to_string();
     match dispatch(s, &line) {
-        Dispatch::Reply(r) => serde_json::to_value(r).unwrap(),
-        other => panic!("{other:?}"),
+        Dispatch::Task(task) => {
+            let mut out = Vec::new();
+            s.run_task(task, &mut |r| out.push(to_value(r)));
+            out
+        }
+        other => panic!("configure must be a task: {other:?}"),
     }
 }
 
@@ -76,6 +90,11 @@ fn run(s: &Session, line: &str) -> Vec<Value> {
             assert!(job.cli, "expected a CLI job");
             let mut out = Vec::new();
             s.run_cli(job, &mut |r| out.push(to_value(r)));
+            out
+        }
+        Dispatch::Task(task) => {
+            let mut out = Vec::new();
+            s.run_task(task, &mut |r| out.push(to_value(r)));
             out
         }
         other => panic!("{other:?}"),
@@ -854,5 +873,198 @@ fn an_ask_during_compaction_is_answered_at_once_from_the_old_context() {
     assert!(
         last.contains("zzq during"),
         "turns stored since the start stay: {last}"
+    );
+}
+
+// -- Review round 1 ----------------------------------------------------------
+
+#[test]
+fn configure_runs_the_cli_checks_off_the_main_loop() {
+    let fake = Fake::new("claude", &["--mode", "auth_hang"]);
+    let s = no_key();
+    let line = json!({"type": "configure", "id": 1, "sessions":
+        {"claude_path": fake.path, "anthropic_access": "cli",
+         "limits_ms": {"status": 600}}})
+    .to_string();
+    let started = Instant::now();
+    let d = dispatch(&s, &line);
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        started.elapsed()
+    );
+    let Dispatch::Task(task) = d else {
+        panic!("configure must be a task: {d:?}");
+    };
+    let mut out = Vec::new();
+    s.run_task(task, &mut |r| out.push(to_value(r)));
+    let kinds: Vec<&str> = out.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["status", "configured"], "{out:?}");
+    let claude = out[0]["cli"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == "claude")
+        .unwrap()
+        .clone();
+    assert!(
+        claude["text"].as_str().unwrap().starts_with("error:"),
+        "{claude}"
+    );
+}
+
+#[test]
+fn configure_reports_each_cli_also_for_api_access() {
+    let fake = Fake::new("claude", &[]);
+    let s = no_key();
+    let lines = configure_lines(
+        &s,
+        json!({"claude_path": fake.path, "anthropic_access": "api",
+               "codex_path": "/nonexistent/codex"}),
+    );
+    let cli = lines[0]["cli"].as_array().unwrap();
+    let kinds: Vec<&str> = cli.iter().map(|c| c["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["claude", "codex"], "{lines:?}");
+    assert_eq!(cli[0]["text"], "signed in (max)");
+}
+
+#[test]
+fn an_ask_with_no_cli_status_yet_is_a_task() {
+    let fake = Fake::new("claude", &[]);
+    let s = no_key();
+    // Settings come with no status call (for example a core restart that
+    // never sent configure is not possible, but the cache can be stale).
+    configure(&s, claude_cfg(&fake));
+    let fresh = no_key();
+    let line = json!({"type": "configure", "id": 1, "sessions": claude_cfg(&fake)}).to_string();
+    let Dispatch::Task(_) = dispatch(&fresh, &line) else {
+        panic!("configure must be a task");
+    };
+    // The task did not run, so the cache is empty: the ask must not run the
+    // status calls on the main loop.
+    let started = Instant::now();
+    let d = dispatch(&fresh, &claude_ask(1, "zzq one"));
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        started.elapsed()
+    );
+    let Dispatch::Task(task) = d else {
+        panic!("expected a task, got {d:?}");
+    };
+    let mut out = Vec::new();
+    fresh.run_task(task, &mut |r| out.push(to_value(r)));
+    let a = answer(&out);
+    assert_eq!(a["source"], "llm", "{a}");
+    assert!(out.iter().any(|l| l["type"] == "answer_delta"));
+}
+
+#[test]
+fn a_sign_in_after_start_is_seen_at_the_next_ask() {
+    let dir = common::tempdir("modefile");
+    let mode_file = dir.join("mode");
+    std::fs::write(&mode_file, "signed_out").unwrap();
+    let mode_path = mode_file.display().to_string();
+    let fake = Fake::new("claude", &["--mode-file", &mode_path]);
+    let s = no_key();
+    let mut cfg = claude_cfg(&fake);
+    cfg["limits_ms"]["cli_recheck"] = json!(0);
+    configure(&s, cfg);
+    let a = answer(&run(&s, &claude_ask(1, "zzq one")));
+    assert_eq!(a["code"], "cli_signed_out", "{a}");
+    std::fs::write(&mode_file, "normal").unwrap();
+    let lines = run(&s, &claude_ask(2, "zzq two"));
+    let a = answer(&lines);
+    assert_eq!(a["source"], "llm", "{a}");
+    assert_eq!(a["usage"]["access"], "cli");
+}
+
+#[test]
+fn status_with_cli_refreshes_a_sign_in() {
+    let dir = common::tempdir("modefile");
+    let mode_file = dir.join("mode");
+    std::fs::write(&mode_file, "signed_out").unwrap();
+    let mode_path = mode_file.display().to_string();
+    let fake = Fake::new("claude", &["--mode-file", &mode_path]);
+    let s = no_key();
+    configure(&s, claude_cfg(&fake));
+    std::fs::write(&mode_file, "normal").unwrap();
+    // The default recheck interval (30 s) has not passed: the cache answers.
+    let v = answer(&run(&s, &claude_ask(1, "zzq one")));
+    assert_eq!(v["code"], "cli_signed_out", "{v}");
+    let status = run(&s, r#"{"type":"status","id":5,"cli":true}"#);
+    assert_eq!(status[0]["type"], "status");
+    let a = answer(&run(&s, &claude_ask(2, "zzq two")));
+    assert_eq!(a["source"], "llm", "{a}");
+}
+
+#[test]
+fn a_session_that_warms_up_lets_only_four_asks_wait() {
+    let fake = Fake::new("codex", &["--warm", "3"]);
+    let s = no_key();
+    configure(&s, json!({"codex_path": fake.path, "openai_access": "cli"}));
+    let open = reply(dispatch(
+        &s,
+        r#"{"type":"session_open","id":2,"backend":{"provider":"openai","access":"cli"},"warm":true}"#,
+    ));
+    assert_eq!(open["session"], "s1");
+    thread::sleep(Duration::from_millis(200));
+    for id in 1..=4 {
+        let j = job(dispatch(
+            &s,
+            &ask_line(id, &format!("zzq {id}"), "openai", "cli"),
+        ));
+        assert!(j.cli);
+    }
+    let busy = reply(dispatch(&s, &ask_line(5, "zzq 5", "openai", "cli")));
+    assert_eq!(busy["code"], "session_busy", "{busy}");
+}
+
+#[test]
+fn a_timed_out_turn_restarts_the_live_context() {
+    let dir = common::tempdir("modefile");
+    let mode_file = dir.join("mode");
+    std::fs::write(&mode_file, "slow_start").unwrap();
+    let mode_path = mode_file.display().to_string();
+    let fake = Fake::new("claude", &["--mode-file", &mode_path, "--first", "1.2"]);
+    let s = no_key();
+    let mut cfg = claude_cfg(&fake);
+    cfg["limits_ms"]["first_token"] = json!(500);
+    configure(&s, cfg);
+    run(&s, &claude_ask(1, "how do I extrude?"));
+    let a = answer(&run(&s, &claude_ask(2, "zzq slow")));
+    assert_eq!(a["code"], "timeout", "{a}");
+    std::fs::write(&mode_file, "normal").unwrap();
+    let a = answer(&run(&s, &claude_ask(3, "zzq next")));
+    assert_eq!(a["source"], "llm", "{a}");
+    // The live context restarted: the next turn carries the full replay
+    // (the router turn) and not the timed-out question.
+    let last = fake.claude_turns().last().unwrap().clone();
+    assert!(
+        last.contains("History:") && last.contains("extrude"),
+        "{last}"
+    );
+    assert!(!last.contains("zzq slow"), "{last}");
+}
+
+#[test]
+fn a_slow_codex_start_is_a_timeout_and_the_next_ask_replays_the_kept_turns() {
+    let fake = Fake::new("codex", &["--mode", "slow_once", "--warm", "2"]);
+    let s = no_key();
+    configure(
+        &s,
+        json!({"codex_path": fake.path, "openai_access": "cli",
+               "limits_ms": {"warm": 800}}),
+    );
+    let r = answer(&run(&s, &ask_line(1, "how do I extrude?", "openai", "cli")));
+    assert_eq!(r["source"], "router");
+    let a = answer(&run(&s, &ask_line(2, "zzq one", "openai", "cli")));
+    assert_eq!(a["code"], "timeout", "{a}");
+    let a = answer(&run(&s, &ask_line(3, "zzq two", "openai", "cli")));
+    assert_eq!(a["source"], "llm", "{a}");
+    let last = fake.codex_turns().last().unwrap().clone();
+    assert!(
+        last.contains("History:") && last.contains("extrude"),
+        "{last}"
     );
 }

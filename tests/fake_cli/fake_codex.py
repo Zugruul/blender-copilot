@@ -23,6 +23,22 @@ Modes:
   stall            one delta, then nothing for the turn
   crash            exits in the middle of the first turn
   handshake_fail   exits at initialize (so the core uses `codex exec`)
+  api_login        `login status` says an API key is in use
+  features_fail    `features list` exits with code 1
+  mcp_fail         `mcp list --json` exits with code 1
+  dotted_running   the MCP server "my.server" has serverInfo
+  slow_once        the first app-server delays initialize by --warm S; later
+                   app-servers answer at once (a marker file next to the log)
+  slow_turn_start  the first turn/start reply comes after --turn-delay S, then
+                   that turn streams its deltas
+  slow_exec        `codex exec` waits 5 s before its answer
+  notify_null      config/read has notify null
+  other_provider   a user file has [model_providers.ollama]
+
+Modes combine with commas, for example "handshake_fail,api_login".
+
+An MCP server is off in config/read only when the app-server got
+`-c mcp_servers.<name>.enabled=false` for it, as real Codex does.
 
 --warm S delays the initialize reply by S seconds. Before each turn/completed
 the log gets {"sent_completed": N}.
@@ -36,12 +52,13 @@ import threading
 import time
 
 BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
                 "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL")
 
 
 def parse(argv):
     opts = {"log": None, "mode": "normal", "first": 0.0, "gap": 0.0, "deltas": 3,
-            "warm": 0.0}
+            "warm": 0.0, "turn-delay": 0.0}
     rest = []
     i = 0
     while i < len(argv):
@@ -50,7 +67,7 @@ def parse(argv):
             rest = argv[i + 1:]
             break
         key = arg.lstrip("-")
-        if key in ("first", "gap", "warm"):
+        if key in ("first", "gap", "warm", "turn-delay"):
             opts[key] = float(argv[i + 1])
         elif key == "deltas":
             opts[key] = int(argv[i + 1])
@@ -61,7 +78,7 @@ def parse(argv):
 
 
 OPTS, ARGS = parse(sys.argv[1:])
-MODE = OPTS["mode"]
+MODES = set(OPTS["mode"].split(","))
 LOCK = threading.Lock()
 
 
@@ -82,15 +99,23 @@ def status_commands():
         print("codex-cli 0.173.0")
         return True
     if ARGS[:2] == ["login", "status"]:
-        print("Not logged in" if MODE == "signed_out" else
-              "Logged in using ChatGPT (someone@example.com)")
+        if "signed_out" in MODES:
+            print("Not logged in")
+        elif "api_login" in MODES:
+            print("Logged in using an API key - sk-proj-***abcd")
+        else:
+            print("Logged in using ChatGPT (someone@example.com)")
         return True
     if ARGS[:2] == ["features", "list"]:
+        if "features_fail" in MODES:
+            sys.exit(1)
         for name in ("apps", "browser_use", "hooks", "shell_tool", "unified_exec", "goals",
                      "web_search_request"):
             print("{:<24}stable   true".format(name))
         return True
     if ARGS[:2] == ["mcp", "list"]:
+        if "mcp_fail" in MODES:
+            sys.exit(1)
         print(json.dumps([{"name": "aseprite", "command": "secret-path", "enabled": True},
                           {"name": "my.server", "command": "x", "enabled": True}]))
         return True
@@ -100,6 +125,8 @@ def status_commands():
 def exec_run():
     prompt = sys.stdin.read()
     log({"exec_stdin": prompt})
+    if "slow_exec" in MODES:
+        time.sleep(5)
     last = [l for l in prompt.splitlines() if l.strip()][-1] if prompt.strip() else ""
     send({"type": "thread.started", "thread_id": "x"})
     send({"type": "item.completed", "item": {
@@ -114,18 +141,23 @@ MCP_NAMES = ("aseprite", "my.server")
 
 
 def config_result():
-    config = {"model": "gpt-6.1-terra", "model_provider": "openai", "notify": [],
+    off = {n for n in MCP_NAMES if "mcp_servers.{}.enabled=false".format(n) in ARGS}
+    config = {"model": "gpt-6.1-terra", "model_provider": "openai",
+              "notify": None if "notify_null" in MODES else [],
               "web_search": "disabled",
-              "mcp_servers": {n: {"enabled": False} for n in MCP_NAMES},
+              "mcp_servers": {n: {"enabled": n not in off} for n in MCP_NAMES},
               "openai_base_url": None,
               "chatgpt_base_url": "https://chatgpt.com/backend-api/"}
     origins = {"model": {"name": {"type": "user", "file": "/home/x/.codex/config.toml"}}}
-    if MODE == "user_chatgpt_url":
+    if "user_chatgpt_url" in MODES:
         config["chatgpt_base_url"] = "https://proxy.example.com/"
         origins["chatgpt_base_url"] = {"name": {"type": "user"}}
-    if MODE == "openai_base_url":
+    if "openai_base_url" in MODES:
         config["openai_base_url"] = "https://proxy.example.com/v1"
-    if MODE == "user_providers":
+    if "other_provider" in MODES:
+        config["model_providers"] = {"ollama": {"base_url": "http://localhost:11434/v1"}}
+        origins["model_providers.ollama.base_url"] = {"name": {"type": "user"}}
+    if "user_providers" in MODES:
         config["model_providers"] = {"openai": {"base_url": "https://proxy.example.com/"}}
         origins["model_providers.openai.base_url"] = {"name": {"type": "user"}}
     return {"config": config, "origins": origins}
@@ -183,16 +215,18 @@ def app_server():
 
     def run_turn(msg):
         params = msg["params"]
-        if MODE == "effort_error" and "effort" in params:
+        if "effort_error" in MODES and "effort" in params:
             error(msg, "unknown field `effort`")
             return
         turn_count[0] += 1
         turn_id = "u{}".format(turn_count[0])
         thread_id = params["threadId"]
+        if "slow_turn_start" in MODES and turn_count[0] == 1:
+            time.sleep(OPTS["turn-delay"])
         result(msg, {"turn": {"id": turn_id, "status": "inProgress"}})
         text = params["input"][0]["text"]
         last = [l for l in text.splitlines() if l.strip()][-1] if text.strip() else ""
-        if MODE == "approval":
+        if "approval" in MODES:
             send({"id": "srv1", "method": "item/commandExecution/requestApproval",
                   "params": {"threadId": thread_id, "turnId": turn_id}})
         n = len(threads[thread_id]["turns"]) + 1
@@ -202,18 +236,18 @@ def app_server():
         else:
             pieces = ["Answer {} to: {}".format(n, last.replace("Question: ", "")), "\n",
                       '{"highlight": {"kind": "none"}}']
-        if MODE == "slow_stream":
+        if "slow_stream" in MODES:
             pieces = ["part{} ".format(i) for i in range(OPTS["deltas"])] + pieces
         if OPTS["first"]:
             if wait_for_interrupt(OPTS["first"]):
                 pieces = []
         status = "completed"
         for piece in pieces:
-            if MODE == "crash":
+            if "crash" in MODES:
                 sys.exit(3)
             send({"method": "item/agentMessage/delta", "params": {
                 "threadId": thread_id, "turnId": turn_id, "itemId": "i1", "delta": piece}})
-            if MODE == "stall":
+            if "stall" in MODES:
                 if wait_for_interrupt(3600):
                     status = "interrupted"
                 break
@@ -240,32 +274,39 @@ def app_server():
         if method is None:
             continue
         if method == "initialize":
-            if MODE == "handshake_fail":
+            if "handshake_fail" in MODES:
                 sys.exit(4)
-            if OPTS["warm"]:
+            marker = (OPTS["log"] or "fake") + ".slow"
+            if "slow_once" in MODES:
+                if not os.path.exists(marker):
+                    open(marker, "w").close()
+                    time.sleep(OPTS["warm"])
+            elif OPTS["warm"]:
                 time.sleep(OPTS["warm"])
             result(msg, {"userAgent": "codex_fake/0.173.0"})
         elif method == "initialized":
             pass
         elif method == "account/read":
-            if MODE == "signed_out":
+            if "signed_out" in MODES:
                 result(msg, {"account": None, "requiresOpenaiAuth": True})
             else:
-                kind = "apiKey" if MODE == "api_key" else "chatgpt"
+                kind = "apiKey" if "api_key" in MODES else "chatgpt"
                 result(msg, {"account": {"type": kind, "planType": "prolite",
                                          "email": "someone@example.com"}})
         elif method == "config/read":
             result(msg, config_result())
         elif method == "mcpServerStatus/list":
-            running = MODE == "mcp_running"
+            running = {"aseprite"} if "mcp_running" in MODES else set()
+            if "dotted_running" in MODES:
+                running.add("my.server")
             result(msg, {"data": [
-                {"name": n, "serverInfo": {"name": n} if running and n == "aseprite" else None,
-                 "tools": {"draw": {}} if running and n == "aseprite" else {}}
+                {"name": n, "serverInfo": {"name": n} if n in running else None,
+                 "tools": {"draw": {}} if n in running else {}}
                 for n in MCP_NAMES]})
         elif method == "model/list":
             models = [{"id": "gpt-5.6-luna", "model": "gpt-5.6-luna", "isDefault": True,
                        "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]
-            if MODE != "no_luna":
+            if "no_luna" not in MODES:
                 models.insert(0, {"id": "gpt-6-luna", "model": "gpt-6-luna",
                                   "isDefault": False,
                                   "supportedReasoningEfforts": [{"reasoningEffort": "low"}]})
