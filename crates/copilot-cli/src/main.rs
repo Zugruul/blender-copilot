@@ -10,7 +10,11 @@
 //!   script-driven voice validation. Prints the transcript line.
 //! - `copilot-cli speak [--out <wav>] "<text>"`: speaks the text, or writes
 //!   it to a WAV file. Prints the reply lines.
+//! - `copilot-cli perf [--runs N] [--backends all|claude,codex,api] ...`:
+//!   time to first token of each backend, as a Markdown table.
 #![forbid(unsafe_code)]
+
+mod perf;
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -25,13 +29,22 @@ use copilot_core::protocol::{dispatch, elapsed_ms, llm_response, Dispatch, Respo
 use copilot_core::session::Session;
 
 const USAGE: &str = "usage: copilot-cli serve --stdio | copilot-cli ask \"<question>\" | \
-copilot-cli transcribe <audio file> | copilot-cli speak [--out <wav>] \"<text>\"";
+copilot-cli transcribe <audio file> | copilot-cli speak [--out <wav>] \"<text>\" | \
+copilot-cli perf [--runs N] [--backends all|claude,codex,api] [--claude-path P] [--codex-path P] \
+[--claude-model M] [--codex-model M] [--out FILE]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["serve", "--stdio"] => serve(),
+        ["perf", rest @ ..] => match perf::parse(rest) {
+            Some(options) => perf::main(&options),
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         ["ask", question] => ask(question),
         ["transcribe", file] => voice_command(serde_json::json!({
             "type": "transcribe", "id": 1, "file": file,
