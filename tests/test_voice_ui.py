@@ -545,6 +545,56 @@ class VoiceUiTest(unittest.TestCase):
         self.ops._handle(self._reply(40, "voices", type="voices", voices=["Zira", "David"]))
         self.assertEqual(self.ops.STATE.voices, ["Zira", "David"])
 
+    # -- voice choice (feedback 6) ----------------------------------------------
+
+    def test_the_voice_is_a_drop_down_with_system_default_first(self):
+        calls = [c.kwargs for c in self.bpy.props.EnumProperty.call_args_list
+                 if c.kwargs.get("name") == "Voice"]
+        self.assertTrue(calls, calls)
+        kw = calls[0]
+        self.assertTrue(callable(kw["items"]) and kw.get("get") and kw.get("set"))
+        self.ops.STATE.voices = ["Zira", "David"]
+        p = types.SimpleNamespace(tts_voice="")
+        items = kw["items"](p, None)
+        self.assertEqual([i[0] for i in items], [self.sm.VOICE_DEFAULT, "Zira", "David"])
+        self.assertEqual(kw["get"](p), 0)
+        kw["set"](p, 2)
+        self.assertEqual(p.tts_voice, "David")
+        self.assertEqual(kw["get"](p), 2)
+        kw["set"](p, 0)
+        self.assertEqual(p.tts_voice, "")
+
+    def test_speech_falls_back_to_the_default_when_the_voice_is_gone(self):
+        self.settings.update(speak_answers=True, tts_voice="Hazel")
+        self.ops.STATE.voices = ["Zira", "David"]
+        self.ops._handle(self._answer(text="Press E."))
+        self.client.speak.assert_called_once()
+        self.assertNotIn("voice", self.client.speak.call_args.args[1])
+        layout = FakeLayout()
+        self.panel.VIEW3D_PT_copilot_details.draw(mock.MagicMock(layout=layout), mock.MagicMock())
+        lines = layout.kinds("label")
+        self.assertIn("Voice Hazel is not installed: the system default speaks.", lines)
+
+    def test_test_voice_speaks_one_short_sentence_with_the_chosen_voice(self):
+        self.settings.update(tts_voice="Zira")
+        self.ops.STATE.voices = ["Zira"]
+        cls = self.ops.COPILOT_OT_test_voice
+        self.assertIn(cls, self.ops.CLASSES)
+        self.assertTrue(cls.__doc__)
+        cls().execute(mock.MagicMock())
+        self.client.speak.assert_called_once_with(self.sm.TEST_SENTENCE,
+                                                  {"rate": 0, "voice": "Zira"})
+
+    def test_settings_ask_for_the_voice_list_and_show_the_picker_and_test_button(self):
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            self.ops.COPILOT_OT_settings().invoke(mock.MagicMock(), None)
+        self.client.voices.assert_called_once()
+        layout = FakeLayout()
+        prefs_obj = types.SimpleNamespace(**self.sm.DEFAULTS)
+        self.prefs.draw_settings(layout, prefs_obj, None, None)
+        self.assertIn("tts_voice_pick", layout.kinds("prop"))
+        self.assertIn("copilot.test_voice", layout.kinds("operator"))
+
 
     # -- guide: Done on the last step (review round 1 finding 5) ---------------
 
