@@ -62,8 +62,12 @@ class VoiceUiTest(unittest.TestCase):
         patcher = mock.patch.dict(sys.modules, mods)
         patcher.start()
         self.addCleanup(patcher.stop)
+        package = sys.modules.get("blender_copilot")
         for name in GLUE:
             sys.modules.pop("blender_copilot." + name, None)
+            # "from . import prefs" reads the package attribute first.
+            if package is not None and hasattr(package, name):
+                delattr(package, name)
         self.ops = importlib.import_module("blender_copilot.operators")
         self.prefs = importlib.import_module("blender_copilot.prefs")
         self.panel = importlib.import_module("blender_copilot.panel")

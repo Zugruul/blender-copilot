@@ -1,6 +1,6 @@
-"""Operators and timers: Ask, Ask here, Ask Copilot about this, New chat, the guide
-buttons, Show me, Clear highlight; the timer that drains core replies and the
-timer that sends guide progress.
+"""Operators and timers: Ask (Send), Listen, Settings, Ask here, Ask Copilot
+about this, New chat, the guide buttons, Show me, Clear highlight; the timer
+that drains core replies and the timer that sends guide progress.
 """
 
 import os
@@ -8,6 +8,7 @@ import os
 import bpy
 
 from . import highlight, prefs
+from . import settings_model as sm
 from .core_client import CoreClient, resolve_command
 from .highlight_target import format_usage, plan_highlight
 from .snapshot import area_tuples, build_snapshot, fingerprint, find_hover
@@ -34,6 +35,19 @@ class _State:
     last_fingerprint = None  # of the last progress snapshot sent
     last_snapshot = None  # the last snapshot sent with a question
     keymaps = []  # (keymap, keymap item) added by register_keymap()
+    status = None  # the last status reply: providers' key state, voice engines
+    totals = None  # session totals per provider, from the last LLM answer
+    voices = []  # voice names from the last voices reply
+    listen = "idle"  # "idle", "starting", "listening" or "transcribing"
+    speak_id = None  # the id of the speak request that runs
+
+
+LISTEN_LINES = {
+    "starting": "Starting the microphone…",
+    "listening": "Listening… press Stop to send",
+    "transcribing": "Transcribing…",
+}
+TEXT_NOTHING_HEARD = "Nothing was heard. Press Listen and speak, or type the question."
 
 
 STATE = _State()
@@ -102,12 +116,81 @@ def _guide_step(reply):
         highlight.apply(steps[index].get("highlight"))
 
 
+def stop_speaking():
+    """Stops the speech that runs (a new question, the toggle turned off)."""
+    if STATE.speak_id is None:
+        return
+    STATE.speak_id = None
+    if STATE.client is not None:
+        STATE.client.speak_stop()
+
+
+def _voice_error(request, text):
+    """An error for a voice request: listen goes back to idle; a speech error
+    turns speech off, so it shows once."""
+    if request.startswith("listen") or request == "transcribe":
+        STATE.listen = "idle"
+    elif request == "speak":
+        STATE.speak_id = None
+        if prefs.settings(bpy.context).get("speak_answers"):
+            prefs.set_speak_answers(bpy.context, False)
+            text += " Speak answers is now off."
+    _note("error", text)
+
+
+def _transcript(reply):
+    STATE.listen = "idle"
+    text = (reply.get("text") or "").strip()
+    if not text:
+        _note("error", TEXT_NOTHING_HEARD)
+        return
+    if STATE.client is not None:
+        _ask(bpy.context, STATE.client, text, _guide_snapshot())
+
+
+def _handle_voice(request_id, request, reply):
+    """A reply to a voice or status request."""
+    kind = reply.get("type")
+    if kind == "answer" and reply.get("source") == "error":
+        _voice_error(request, reply.get("text", ""))
+    elif kind == "status":
+        STATE.status = reply
+    elif kind == "voices":
+        STATE.voices = list(reply.get("voices") or [])
+    elif kind == "listening":
+        if STATE.listen == "starting":
+            STATE.listen = "listening"
+    elif kind == "transcript":
+        _transcript(reply)
+    elif kind == "listen_cancelled":
+        STATE.listen = "idle"
+    elif kind == "spoken" and STATE.speak_id == request_id:
+        STATE.speak_id = None
+
+
+VOICE_REQUESTS = {"status", "voices", "listen_start", "listen_stop", "listen_cancel",
+                  "transcribe", "speak", "speak_stop"}
+
+
+def _speak_answer(text):
+    settings = prefs.settings(bpy.context)
+    if settings.get("speak_answers") and STATE.client is not None and text.strip():
+        STATE.speak_id = STATE.client.speak(text, sm.tts_options(settings))
+
+
 def _handle(event):
     STATE.questions.pop(event["id"], None)
+    request = event.get("request", "")
     if event["kind"] != "reply":
-        _note("error", event["text"])
+        if request in VOICE_REQUESTS:
+            _voice_error(request, event["text"])
+        else:
+            _note("error", event["text"])
         return
     reply = event["reply"]
+    if request in VOICE_REQUESTS:
+        _handle_voice(event["id"], request, reply)
+        return
     kind = reply.get("type", "answer")
     if kind == "reset_done":
         return
@@ -127,10 +210,13 @@ def _handle(event):
     })
     if reply.get("memory"):
         STATE.memory = reply["memory"]
+    if reply.get("totals") is not None:
+        STATE.totals = reply["totals"]
     if reply.get("guide"):
         _start_guide(reply["guide"])
     if not is_error:
         highlight.apply(reply.get("highlight"))
+        _speak_answer(reply.get("text", ""))
 
 
 def _poll_once(client):
@@ -204,17 +290,25 @@ def _guide_tick():
     return GUIDE_INTERVAL_S
 
 
-def _send(context, question, hover=None, button=None, shown=None):
-    """Sends a question with a fresh snapshot. Returns the request id."""
+def _ask(context, client, question, snapshot, shown=None):
+    """Sends a question with the provider and model from Settings; stops the
+    speech of the last answer. Returns the request id."""
+    stop_speaking()
     highlight.clear()
-    snapshot = build_snapshot(context, hover=hover, button=button)
     STATE.last_snapshot = snapshot
-    request_id = _client(context).ask(question, snapshot)
+    llm = sm.llm_field(prefs.settings(context))
+    request_id = client.ask(question, snapshot, llm=llm)
     text = shown if shown is not None else question
     STATE.questions[request_id] = text
     _note("you", text)
     _ensure_timer()
     return request_id
+
+
+def _send(context, question, hover=None, button=None, shown=None):
+    """Sends a question with a fresh snapshot. Returns the request id."""
+    snapshot = build_snapshot(context, hover=hover, button=button)
+    return _ask(context, _client(context), question, snapshot, shown=shown)
 
 
 def shutdown():
@@ -228,13 +322,15 @@ def shutdown():
         STATE.client = None
     STATE.questions.clear()
     STATE.guide = None
+    STATE.listen = "idle"
+    STATE.speak_id = None
 
 
 class COPILOT_OT_ask(bpy.types.Operator):
-    """Ask the copilot how to do something"""
+    """Send the question to the copilot"""
 
     bl_idname = "copilot.ask"
-    bl_label = "Ask"
+    bl_label = "Send"
 
     def execute(self, context):
         wm = context.window_manager
@@ -323,6 +419,78 @@ def draw_button_menu(menu, context):
     entry.label = info["label"] or ""
 
 
+class COPILOT_OT_listen(bpy.types.Operator):
+    """Listen: press, ask the question aloud, press again to send it"""
+
+    bl_idname = "copilot.listen"
+    bl_label = "Listen"
+
+    def execute(self, context):
+        if STATE.listen == "idle":
+            stop_speaking()
+            client = _client(context)
+            client.listen_start(sm.stt_options(prefs.settings(context)))
+            STATE.listen = "starting"
+        elif STATE.listen == "listening":
+            _client(context).listen_stop()
+            STATE.listen = "transcribing"
+        else:
+            self.report({"INFO"}, LISTEN_LINES[STATE.listen])
+            return {"CANCELLED"}
+        _ensure_timer()
+        return {"FINISHED"}
+
+
+def _request_status(context):
+    _client(context).status(sm.stt_options(prefs.settings(context)))
+    _ensure_timer()
+
+
+class COPILOT_OT_settings(bpy.types.Operator):
+    """Copilot settings: LLM provider and model, key status, core, voice"""
+
+    bl_idname = "copilot.settings"
+    bl_label = "Settings"
+
+    def invoke(self, context, event):
+        _request_status(context)
+        return context.window_manager.invoke_popup(self, width=480)
+
+    def draw(self, context):
+        p = prefs.addon_prefs(context)
+        if p is None:
+            self.layout.label(text="The addon preferences are not available.", icon="ERROR")
+            return
+        prefs.draw_settings(self.layout, p, STATE.status, STATE.totals, STATE.voices)
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+class COPILOT_OT_refresh_status(bpy.types.Operator):
+    """Check the keys and the voice tools again"""
+
+    bl_idname = "copilot.refresh_status"
+    bl_label = "Check again"
+
+    def execute(self, context):
+        STATE.status = None
+        _request_status(context)
+        return {"FINISHED"}
+
+
+class COPILOT_OT_list_voices(bpy.types.Operator):
+    """List the voices of the system speech engine"""
+
+    bl_idname = "copilot.list_voices"
+    bl_label = "List voices"
+
+    def execute(self, context):
+        _client(context).voices(sm.tts_options(prefs.settings(context)))
+        _ensure_timer()
+        return {"FINISHED"}
+
+
 class COPILOT_OT_new_chat(bpy.types.Operator):
     """Forget the conversation and stop the guide"""
 
@@ -330,6 +498,11 @@ class COPILOT_OT_new_chat(bpy.types.Operator):
     bl_label = "New chat"
 
     def execute(self, context):
+        client = STATE.client
+        if client is not None and STATE.listen != "idle":
+            client.listen_cancel()
+        STATE.listen = "idle"
+        stop_speaking()
         STATE.messages.clear()
         STATE.questions.clear()
         STATE.guide = None
@@ -486,6 +659,10 @@ CLASSES = [
     COPILOT_OT_ask,
     COPILOT_OT_ask_here,
     COPILOT_OT_explain_button,
+    COPILOT_OT_listen,
+    COPILOT_OT_settings,
+    COPILOT_OT_refresh_status,
+    COPILOT_OT_list_voices,
     COPILOT_OT_new_chat,
     COPILOT_OT_guide_back,
     COPILOT_OT_guide_next,
