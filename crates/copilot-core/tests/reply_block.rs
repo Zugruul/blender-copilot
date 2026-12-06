@@ -129,6 +129,39 @@ fn a_code_block_not_for_the_addon_stays() {
 }
 
 #[test]
+fn a_line_that_starts_with_a_json_value_is_not_the_block() {
+    // Review finding 2: "[1]" parses as JSON but holds no addon key.
+    let answer = "Do this:\n[1] Select the cube.\n2. Press Tab.\n{\"highlight\": {\"kind\":\"key\",\"keys\":[\"Tab\"]}}";
+    let (text, highlight, steps) = split_reply(answer);
+    assert_eq!(text, "Do this:\n[1] Select the cube.\n2. Press Tab.");
+    assert_eq!(
+        highlight,
+        Highlight::Key {
+            keys: vec!["Tab".into()]
+        }
+    );
+    assert!(steps.is_none());
+}
+
+#[test]
+fn a_fenced_json_value_without_an_addon_key_stays() {
+    // The same class in the fence path: the word "steps" in a value that is
+    // not an addon block (a number list) does not make it one.
+    let answer = "The counts:\n```\n[1, 2, 3]\n```\nThe \"steps\" are above.\n{\"highlight\": {\"kind\":\"key\",\"keys\":[\"E\"]}}";
+    let (text, highlight, _) = split_reply(answer);
+    assert_eq!(
+        text,
+        "The counts:\n```\n[1, 2, 3]\n```\nThe \"steps\" are above."
+    );
+    assert_eq!(
+        highlight,
+        Highlight::Key {
+            keys: vec!["E".into()]
+        }
+    );
+}
+
+#[test]
 fn the_system_prompt_asks_for_short_plain_numbered_steps() {
     let prompt = system_prompt();
     for want in [
