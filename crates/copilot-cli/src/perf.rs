@@ -3,8 +3,9 @@
 //!
 //! For each CLI backend: cold (spawn plus the first question), warm-process
 //! (a pre-warmed process, its first question) and warm-turn (turns 2 to N of
-//! one process). API backends do not stream, so their time to first token
-//! is the whole reply. A backend with no key, or a CLI that is not found or
+//! one process). For each API backend: the first request (cold) and the
+//! later ones, in the streaming mode, so the time to first token is the time
+//! to the first delta. A backend with no key, or a CLI that is not found or
 //! not signed in, gets a row that says so.
 
 use std::path::Path;

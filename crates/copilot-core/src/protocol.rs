@@ -29,8 +29,9 @@
 //! An ask may name the LLM: `"llm":{"provider":"anthropic","model":"...",
 //! "access":"auto"|"api"|"cli"}` (no access: `api`, as before), or a
 //! session: `"session":"s2"`. An ask with neither uses the active session.
-//! While a CLI answer streams, the core writes `answer_delta` lines, then
-//! the `answer`; an ask behind a running turn first gets `queued`.
+//! While an LLM answer streams (a CLI session, or an API in its SSE mode),
+//! the core writes `answer_delta` lines, then the `answer`; an ask behind a
+//! running CLI turn first gets `queued`. `stop {ask}` ends either kind.
 //!
 //! Replies: `{"type":"answer","v":2,...}`, `{"type":"pong",...}`,
 //! `{"type":"reset_done","id":2}`, `{"type":"guide_step",...}` and
