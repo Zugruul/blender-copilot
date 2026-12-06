@@ -1,0 +1,282 @@
+"""The chat panel, Settings, providers, Listen and speech, with mocked Blender modules."""
+
+import importlib
+import sys
+import types
+import unittest
+from unittest import mock
+
+import _paths  # noqa: F401
+
+BLENDER_MODULES = [
+    "bpy", "blf", "gpu", "bmesh", "bpy_extras", "bpy_extras.view3d_utils",
+    "gpu_extras", "gpu_extras.batch",
+]
+GLUE = ["operators", "highlight", "prefs", "panel"]
+
+
+class _Base:
+    pass
+
+
+class FakeLayout:
+    """Records labels, props and operators in drawing order."""
+
+    def __init__(self, log=None):
+        self.log = [] if log is None else log
+        self.enabled = True
+        self.alert = False
+
+    def _child(self, *args, **kwargs):
+        return FakeLayout(self.log)
+
+    row = column = box = split = _child
+
+    def label(self, text="", icon="NONE"):
+        self.log.append(("label", text))
+
+    def prop(self, data, name, **kwargs):
+        self.log.append(("prop", name))
+
+    def operator(self, idname, **kwargs):
+        self.log.append(("operator", idname))
+        return types.SimpleNamespace()
+
+    def separator(self, **kwargs):
+        pass
+
+    def kinds(self, kind):
+        return [v for k, v in self.log if k == kind]
+
+
+class VoiceUiTest(unittest.TestCase):
+    def setUp(self):
+        mods = {name: mock.MagicMock() for name in BLENDER_MODULES}
+        bpy = mods["bpy"]
+        bpy.types.Operator = _Base
+        bpy.types.Panel = _Base
+        bpy.types.AddonPreferences = _Base
+        bpy.app.timers.is_registered.return_value = False
+        bpy.context.window_manager.windows = []
+        self.bpy = bpy
+        patcher = mock.patch.dict(sys.modules, mods)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in GLUE:
+            sys.modules.pop("blender_copilot." + name, None)
+        self.ops = importlib.import_module("blender_copilot.operators")
+        self.prefs = importlib.import_module("blender_copilot.prefs")
+        self.panel = importlib.import_module("blender_copilot.panel")
+        self.sm = importlib.import_module("blender_copilot.settings_model")
+        self.settings = dict(self.sm.DEFAULTS)
+        patch = mock.patch.object(self.prefs, "settings", side_effect=lambda c: self.settings)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.client = mock.MagicMock()
+        self.client.pending.return_value = {}
+        self.client.ask.return_value = 11
+        self.client.speak.return_value = 21
+        self.client.listen_start.return_value = 31
+        self.client.listen_stop.return_value = 32
+        self.ops.STATE.client = self.client
+        self.addCleanup(self._reset)
+
+    def _reset(self):
+        s = self.ops.STATE
+        s.client = None
+        s.messages = []
+        s.questions = {}
+        s.timer_running = False
+        s.guide = None
+        s.memory = None
+        s.status = None
+        s.totals = None
+        s.voices = []
+        s.listen = "idle"
+        s.speak_id = None
+
+    def _reply(self, request_id, request, **reply):
+        return {"kind": "reply", "id": request_id, "request": request, "reply": reply}
+
+    def _answer(self, request_id=11, text="Press E.", **extra):
+        reply = {"type": "answer", "source": "router", "text": text,
+                 "highlight": {"kind": "none"}, "usage": {"latency_ms": 0.1, "cost_usd": 0.0}}
+        reply.update(extra)
+        return {"kind": "reply", "id": request_id, "request": "ask", "reply": reply}
+
+    # -- providers -------------------------------------------------------------
+
+    def test_a_question_carries_the_provider_and_model(self):
+        self.settings.update(provider="openai", model_openai="gpt-6.1-terra")
+        with mock.patch.object(self.ops, "_client", return_value=self.client), \
+                mock.patch.object(self.ops, "build_snapshot", return_value={"mode": "OBJECT"}):
+            self.ops._send(mock.MagicMock(), "how do I make a donut")
+        self.client.ask.assert_called_once_with(
+            "how do I make a donut", {"mode": "OBJECT"},
+            llm={"provider": "openai", "model": "gpt-6.1-terra"})
+
+    def test_status_and_totals_are_kept(self):
+        status = {"type": "status", "providers": [], "stt": {"ready": False},
+                  "tts": {"ready": True}}
+        self.ops._handle(self._reply(5, "status", **status))
+        self.assertEqual(self.ops.STATE.status["tts"], {"ready": True})
+        totals = [{"provider": "xai", "answers": 1, "cost_usd": 0.001, "latency_ms": 700.0}]
+        self.ops._handle(self._answer(totals=totals))
+        self.assertEqual(self.ops.STATE.totals, totals)
+        self.assertEqual(self.ops.STATE.messages, [{"role": "copilot", "text": "Press E.",
+                                                    "meta": mock.ANY, "show_me_tab": None}])
+
+    def test_settings_show_pickers_and_key_status_without_a_key_field(self):
+        status = {"providers": [
+            {"id": p, "label": label, "env_var": var, "key": False}
+            for p, label, var in self.sm.PROVIDERS],
+            "stt": {"ready": False, "engine": "whisper.cpp", "problem": "ffmpeg was not found."},
+            "tts": {"ready": True, "engine": "Windows SAPI"}}
+        prefs_obj = types.SimpleNamespace(**self.sm.DEFAULTS)
+        layout = FakeLayout()
+        self.prefs.draw_settings(layout, prefs_obj, status, None)
+        props = layout.kinds("prop")
+        labels = layout.kinds("label")
+        for name in ("provider", "model_xai", "core_path", "stt_model", "mic_device",
+                     "speak_answers", "tts_voice", "tts_rate"):
+            self.assertIn(name, props)
+        self.assertNotIn("model_openai", props, "only the chosen provider's models show")
+        self.assertFalse([p for p in props if "key" in p.lower()], props)
+        for _, label, var in self.sm.PROVIDERS:
+            self.assertIn("{}: key not set ({})".format(label, var), labels)
+        self.assertTrue(any('setx XAI_API_KEY "<your key>"' in t for t in labels), labels)
+        self.assertIn("Voice input: ffmpeg was not found.", labels)
+        self.assertIn("Voice output: ready (Windows SAPI)", labels)
+        self.assertIn("copilot.refresh_status", layout.kinds("operator"))
+
+    def test_the_settings_operator_asks_for_the_status(self):
+        context = mock.MagicMock()
+        op = self.ops.COPILOT_OT_settings()
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            op.invoke(context, None)
+        self.client.status.assert_called_once_with(self.sm.stt_options(self.settings))
+        context.window_manager.invoke_popup.assert_called_once()
+
+    # -- chat layout -----------------------------------------------------------
+
+    def test_the_panel_is_a_chat_answers_above_input_below(self):
+        self.ops.STATE.messages = [{"role": "copilot", "text": "Press E.", "meta": "",
+                                    "show_me_tab": None}]
+        self.ops.STATE.listen = "listening"
+        context = mock.MagicMock()
+        layout = FakeLayout()
+        panel = self.panel.VIEW3D_PT_copilot()
+        panel.layout = layout
+        with mock.patch.object(self.prefs, "addon_prefs",
+                               return_value=types.SimpleNamespace(**self.sm.DEFAULTS)), \
+                mock.patch.object(self.panel, "panel_wrap_width", return_value=40):
+            panel.draw(context)
+        flat = [v for _, v in layout.log]
+        order = [flat.index(x) for x in ("Press E.", "Listening… press Stop to send",
+                                         "copilot_question", "copilot.ask", "copilot.listen",
+                                         "speak_answers", "copilot.settings",
+                                         "copilot.new_chat", "copilot.ask_here",
+                                         "copilot.clear_highlight")]
+        self.assertEqual(order, sorted(order), flat)
+
+    # -- listen ------------------------------------------------------------------
+
+    def test_listen_toggles_start_then_stop(self):
+        op = self.ops.COPILOT_OT_listen()
+        context = mock.MagicMock()
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            self.assertEqual(op.execute(context), {"FINISHED"})
+            self.client.listen_start.assert_called_once_with(self.sm.stt_options(self.settings))
+            self.assertEqual(self.ops.STATE.listen, "starting")
+            self.ops._handle(self._reply(31, "listen_start", type="listening", id=31))
+            self.assertEqual(self.ops.STATE.listen, "listening")
+            op.execute(context)
+            self.client.listen_stop.assert_called_once_with()
+            self.assertEqual(self.ops.STATE.listen, "transcribing")
+
+    def test_a_transcript_is_sent_as_a_question(self):
+        self.ops.STATE.listen = "transcribing"
+        with mock.patch.object(self.ops, "_guide_snapshot", return_value={"mode": "OBJECT"}):
+            self.ops._handle(self._reply(32, "listen_stop", type="transcript",
+                                         text="how do I bevel", latency_ms=200.0))
+        self.assertEqual(self.ops.STATE.listen, "idle")
+        self.assertEqual(self.client.ask.call_args[0][:2], ("how do I bevel", {"mode": "OBJECT"}))
+        self.assertEqual(self.ops.STATE.messages[-1]["text"], "how do I bevel")
+        self.assertEqual(self.ops.STATE.messages[-1]["role"], "you")
+
+    def test_an_empty_transcript_says_nothing_was_heard(self):
+        self.ops.STATE.listen = "transcribing"
+        self.ops._handle(self._reply(32, "listen_stop", type="transcript", text="",
+                                     latency_ms=1.0))
+        self.client.ask.assert_not_called()
+        self.assertIn("Nothing was heard", self.ops.STATE.messages[-1]["text"])
+
+    def test_a_listen_error_shows_its_text_and_resets_listen(self):
+        self.ops.STATE.listen = "starting"
+        text = "Voice input is not ready: ffmpeg was not found. You can still type."
+        self.ops._handle(self._reply(31, "listen_start", type="answer", source="error",
+                                     code="stt_unavailable", text=text,
+                                     highlight={"kind": "none"}, usage={}))
+        self.assertEqual(self.ops.STATE.listen, "idle")
+        self.assertEqual(self.ops.STATE.messages[-1], {"role": "error", "text": text,
+                                                       "meta": "", "show_me_tab": None})
+
+    # -- speech --------------------------------------------------------------------
+
+    def test_answers_are_spoken_only_with_the_toggle_on(self):
+        self.ops._handle(self._answer())
+        self.client.speak.assert_not_called()
+        self.settings.update(speak_answers=True, tts_rate=2)
+        self.ops._handle(self._answer(12, text="Press **E**."))
+        self.client.speak.assert_called_once_with("Press **E**.", {"rate": 2})
+        self.assertEqual(self.ops.STATE.speak_id, 21)
+        self.ops._handle(self._reply(21, "speak", type="spoken", cancelled=False))
+        self.assertIsNone(self.ops.STATE.speak_id)
+
+    def test_error_answers_are_not_spoken(self):
+        self.settings.update(speak_answers=True)
+        self.ops._handle(self._answer(source="error", text="No API key"))
+        self.client.speak.assert_not_called()
+
+    def test_a_new_question_stops_the_speech(self):
+        self.ops.STATE.speak_id = 21
+        with mock.patch.object(self.ops, "_client", return_value=self.client), \
+                mock.patch.object(self.ops, "build_snapshot", return_value={}):
+            self.ops._send(mock.MagicMock(), "next")
+        self.client.speak_stop.assert_called_once_with()
+        self.assertIsNone(self.ops.STATE.speak_id)
+
+    def test_turning_the_toggle_off_stops_the_speech(self):
+        self.ops.STATE.speak_id = 21
+        self.ops.stop_speaking()
+        self.client.speak_stop.assert_called_once_with()
+        self.assertIsNone(self.ops.STATE.speak_id)
+
+    def test_a_speech_error_is_shown_once_and_turns_speech_off(self):
+        self.settings.update(speak_answers=True)
+        self.ops.STATE.speak_id = 21
+        with mock.patch.object(self.prefs, "set_speak_answers") as set_speak:
+            self.ops._handle(self._reply(21, "speak", type="answer", source="error",
+                                         code="tts_unavailable",
+                                         text="Speech output is not ready: espeak-ng was not "
+                                              "found. Answers still show as text.",
+                                         highlight={"kind": "none"}, usage={}))
+        set_speak.assert_called_once_with(mock.ANY, False)
+        self.assertIsNone(self.ops.STATE.speak_id)
+        self.assertEqual(self.ops.STATE.messages[-1]["role"], "error")
+
+    def test_new_chat_cancels_listen_and_speech(self):
+        self.ops.STATE.listen = "listening"
+        self.ops.STATE.speak_id = 21
+        self.ops.COPILOT_OT_new_chat().execute(mock.MagicMock())
+        self.client.listen_cancel.assert_called_once_with()
+        self.client.speak_stop.assert_called_once_with()
+        self.assertEqual(self.ops.STATE.listen, "idle")
+
+    def test_the_voices_reply_fills_the_list(self):
+        self.ops._handle(self._reply(40, "voices", type="voices", voices=["Zira", "David"]))
+        self.assertEqual(self.ops.STATE.voices, ["Zira", "David"])
+
+
+if __name__ == "__main__":
+    unittest.main()

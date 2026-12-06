@@ -182,6 +182,93 @@ class CoreClientTest(unittest.TestCase):
         self.assertEqual(client.pending(), {})
 
 
+class CoreClientV2Test(unittest.TestCase):
+    """Providers, status and voice requests."""
+
+    def setUp(self):
+        self.clients = []
+
+    def tearDown(self):
+        for client in self.clients:
+            client.stop()
+
+    def make(self, mode, **kwargs):
+        client = fake(mode, **kwargs)
+        self.clients.append(client)
+        return client
+
+    def test_ask_sends_the_llm_choice_only_when_given(self):
+        client = self.make("echo")
+        first = client.ask("one", {}, llm={"provider": "openai", "model": "gpt-6-luna"})
+        second = client.ask("two", {})
+        replies = {e["id"]: e["reply"] for e in wait_events(client, 2)}
+        self.assertEqual(replies[first]["request"]["llm"],
+                         {"provider": "openai", "model": "gpt-6-luna"})
+        self.assertNotIn("llm", replies[second]["request"])
+
+    def test_status_sends_the_stt_options(self):
+        client = self.make("echo")
+        request_id = client.status({"model": "tiny.en"})
+        event = wait_events(client, 1)[0]
+        self.assertEqual(event["id"], request_id)
+        self.assertEqual(event["reply"]["type"], "status")
+        self.assertEqual(event["reply"]["request"]["stt"], {"model": "tiny.en"})
+        self.assertIs(event["reply"]["providers"][0]["key"], False)
+
+    def test_speak_keeps_its_request_until_spoken(self):
+        client = self.make("echo")
+        request_id = client.speak("Press E.", {"rate": 1})
+        events = wait_events(client, 2)
+        self.assertEqual([e["reply"]["type"] for e in events], ["speaking", "spoken"])
+        self.assertEqual([e["request"] for e in events], ["speak", "speak"])
+        self.assertEqual({e["id"] for e in events}, {request_id})
+        self.assertEqual(events[0]["reply"]["request"]["tts"], {"rate": 1})
+        self.assertEqual(client.pending(), {})
+
+    def test_listen_requests(self):
+        client = self.make("echo")
+        start = client.listen_start({"device": "Mic"})
+        self.assertEqual(wait_events(client, 1)[0]["reply"]["type"], "listening")
+        stop = client.listen_stop()
+        event = wait_events(client, 1)[0]
+        self.assertEqual((event["id"], event["reply"]["text"]), (stop, "how do I bevel"))
+        cancel = client.listen_cancel()
+        self.assertEqual(wait_events(client, 1)[0]["reply"]["type"], "listen_cancelled")
+        file_id = client.transcribe("C:\\a.wav", {})
+        event = wait_events(client, 1)[0]
+        self.assertEqual(event["reply"]["request"]["file"], "C:\\a.wav")
+        self.assertEqual(len({start, stop, cancel, file_id}), 4)
+        client.speak_stop()
+        self.assertEqual(wait_events(client, 1)[0]["reply"]["type"], "speak_stopped")
+        client.voices({})
+        self.assertEqual(wait_events(client, 1)[0]["reply"]["voices"], ["en-us", "af"])
+
+    def test_pending_can_filter_by_request_type(self):
+        client = self.make("silent")
+        ask = client.ask("one", {})
+        speak = client.speak("text", {})
+        self.assertEqual(set(client.pending()), {ask, speak})
+        self.assertEqual(set(client.pending(kinds=("ask",))), {ask})
+        self.assertEqual(client.kind(speak), "speak")
+
+    def test_error_events_name_the_request_type(self):
+        client = self.make("echo")
+        client.command = None
+        client.stop()
+        client.listen_start({})
+        event = wait_events(client, 1)[0]
+        self.assertEqual((event["kind"], event["request"]), ("error", "listen_start"))
+
+    def test_transcription_waits_longer_than_an_ask(self):
+        client = self.make("slow_voice", reply_timeout=0.1)
+        self.assertGreaterEqual(core_client.TIMEOUTS_S["listen_stop"], 60)
+        self.assertGreaterEqual(core_client.TIMEOUTS_S["speak"], 120)
+        client.listen_stop()
+        events = wait_events(client, 1)
+        self.assertEqual(events[0]["kind"], "reply", events)
+        self.assertEqual(events[0]["reply"]["type"], "transcript")
+
+
 class ResolveCommandTest(unittest.TestCase):
     def test_preference_wins(self):
         cmd = core_client.resolve_command("C:/x/copilot-cli.exe", {"BLENDER_COPILOT_CORE": "/env"}, "/addon")
