@@ -143,7 +143,9 @@ class CopilotPreferences(bpy.types.AddonPreferences):
         name="whisper-cli", description="Path of whisper-cli. Empty: the voice folder, then PATH",
         subtype="FILE_PATH", default="")
     speak_answers: bpy.props.BoolProperty(
-        name="Speak answers", description="Read each answer aloud with the system voice",
+        name="Speak answers",
+        description="Speak answers: read each answer aloud with the system voice. Off: later "
+                    "answers stay silent (Stop speech ends the one that plays)",
         default=False, update=_speak_changed)
     tts_voice: bpy.props.StringProperty(
         name="Voice", description="The voice name. Empty: the system default", default="")

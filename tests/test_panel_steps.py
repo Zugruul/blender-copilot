@@ -171,7 +171,7 @@ class GuideStepsTest(unittest.TestCase):
         b = kinds.index("buttons")
         d = next(k for k, r in enumerate(rows) if r[0] == "step" and r[1]["state"] == "done")
         self.assertGreater(d, b)
-        self.assertNotEqual(rows[d + 1][2:3], ("BLANK1",))
+        self.assertTrue(d + 1 == len(rows) or rows[d + 1][2:3] != ("BLANK1",))
 
     def test_later_steps_are_not_shown(self):
         rows = pm.rows(_view(guide=GUIDE), 40)

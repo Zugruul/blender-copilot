@@ -160,6 +160,7 @@ def _speech_feed(request_id, text, final=False):
         return
     if request_id in STATE.muted:
         return
+    text = pm.speakable(text)
     STATE.speech_owner = request_id
     if STATE.speech_ask != request_id:
         STATE.speech = []
@@ -770,6 +771,17 @@ class COPILOT_OT_stop(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class COPILOT_OT_stop_speech(bpy.types.Operator):
+    """Stop speaking now. Speak answers stays on for the next answers"""
+
+    bl_idname = "copilot.stop_speech"
+    bl_label = "Stop speech"
+
+    def execute(self, context):
+        stop_speaking()
+        return {"FINISHED"}
+
+
 class COPILOT_OT_clear_session(bpy.types.Operator):
     """Clear the chosen session: forget its turns and start its context again"""
 
@@ -1064,6 +1076,7 @@ CLASSES = [
     COPILOT_OT_list_voices,
     COPILOT_OT_new_chat,
     COPILOT_OT_stop,
+    COPILOT_OT_stop_speech,
     COPILOT_OT_clear_session,
     COPILOT_OT_new_session,
     COPILOT_OT_use_session,

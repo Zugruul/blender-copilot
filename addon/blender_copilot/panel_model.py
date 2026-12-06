@@ -38,6 +38,7 @@ LISTEN_LINES = {
     "transcribing": "Transcribing…",
 }
 NEXT_QUESTION = "Starts on the next question"
+STOP_SPEECH_ICON = "PAUSE"
 
 _MARKS = re.compile(r"\*\*|__|`")
 
@@ -75,13 +76,15 @@ def _button(name, icon, kind="op", alert=False, enabled=True, **extra):
     return item
 
 
-def toolbar(listen, speak=True):
+def toolbar(listen, speak=True, speaking=False):
     """The toolbar buttons, all icon-only; a spacer puts New chat and
     Settings at the right."""
     items = [_button("copilot.listen", LISTEN_BUTTONS.get(listen, "REC"),
                      alert=listen == "listening")]
     if speak:
         items.append(_button("speak_answers", "SPEAKER", kind="prop", toggle=True))
+    if speaking:
+        items.append(_button("copilot.stop_speech", STOP_SPEECH_ICON))
     items += [
         _button("copilot.ask_here", "QUESTION"),
         _button("copilot.clear_highlight", "HIDE_ON"),
@@ -117,6 +120,202 @@ def _one_line(text, width):
     return text[:max(width - 1, 1)].rstrip() + "…"
 
 
+# -- the addon JSON block -------------------------------------------------------
+
+_ADDON_KEYS = ('"highlight"', '"steps"', '"done_when"')
+
+
+def strip_addon_block(text):
+    """The text without the JSON block meant for the addon (the core removes
+    it from a finished answer; streamed text may still hold it, or a part of
+    it). A code fence tagged json, a fence or a line that holds an addon key,
+    and a line that opens a JSON object end the shown text."""
+    lines = (text or "").split("\n")
+    for i, line in enumerate(lines):
+        bare = line.strip()
+        rest = "\n".join(lines[i:])
+        if bare.startswith("```"):
+            tag = bare[3:].strip().lower()
+            if tag == "json" or any(k in rest for k in _ADDON_KEYS):
+                return "\n".join(lines[:i]).rstrip()
+        elif bare.startswith(('{"', "[{")) or (bare.startswith("{")
+                                                and any(k in rest for k in _ADDON_KEYS)):
+            return "\n".join(lines[:i]).rstrip()
+    return (text or "").rstrip()
+
+
+def speakable(text):
+    """The text that speech may read: never the addon block."""
+    return strip_addon_block(text)
+
+
+# -- key caps and command kinds ---------------------------------------------------
+
+_MOD = r"(?:Ctrl|Shift|Alt|Cmd)"
+_KEY = (r"(?:Numpad ?\d|F1[0-2]|F[1-9]|Tab|Enter|Return|Escape|Esc|Spacebar|Space|Delete|"
+        r"Del|Backspace|Home|End|Page ?Up|Page ?Down|[A-Z]|\d)")
+_COMBO = re.compile(r"\b(" + _MOD + r"(?:\+" + _MOD + r")*)\+(" + _KEY + r")\b")
+_MOD_MOUSE = re.compile(r"\b(" + _MOD + r"(?:\+" + _MOD + r")*)\+(?:click|drag|scroll|right-click)",
+                        re.IGNORECASE)
+_PRESS = re.compile(r"\b(?:[Pp]ress|[Hh]old|[Tt]ap|[Hh]it)\s+(?:the\s+)?(" + _MOD + "|" + _KEY
+                    + r")\b(?!\+)")
+_THEN = re.compile(r"\b(?:then|or)\s+(" + _KEY + r")\b(?![+\w])")
+_NAMED = {
+    "TAB": "EVENT_TAB", "ENTER": "EVENT_RETURN", "RETURN": "EVENT_RETURN",
+    "ESC": "EVENT_ESC", "ESCAPE": "EVENT_ESC", "SPACE": "EVENT_SPACEKEY",
+    "SPACEBAR": "EVENT_SPACEKEY", "DELETE": "EVENT_DEL", "DEL": "EVENT_DEL",
+    "BACKSPACE": "EVENT_BACKSPACE", "HOME": "EVENT_HOME", "END": "EVENT_END",
+    "PAGEUP": "EVENT_PAGEUP", "PAGEDOWN": "EVENT_PAGEDOWN", "CTRL": "EVENT_CTRL",
+    "SHIFT": "EVENT_SHIFT", "ALT": "EVENT_ALT", "CMD": "EVENT_OS",
+}
+_DIGITS = ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"]
+
+
+def key_icon(key):
+    """The Blender key-cap icon of a key name ("A", "3", "Tab", "Numpad 1")."""
+    name = key.replace(" ", "").upper()
+    if name.startswith("NUMPAD"):
+        return "EVENT_PAD" + name[6:]
+    if name in _NAMED:
+        return _NAMED[name]
+    if len(name) == 1 and name.isdigit():
+        return "EVENT_{}KEY".format(_DIGITS[int(name)])
+    return "EVENT_" + name
+
+
+def _caps_found(text):
+    """(start, end, icons) of each key, key combination and modifier+mouse."""
+    found = []
+    for m in _COMBO.finditer(text):
+        found.append((m.start(), m.end(), [key_icon(k) for k in m.group(1).split("+")]
+                      + [key_icon(m.group(2))]))
+    for m in _MOD_MOUSE.finditer(text):
+        found.append((m.start(), m.end(), [key_icon(k) for k in m.group(1).split("+")]))
+    pressed = False
+    for pattern in (_PRESS, _THEN):
+        for m in pattern.finditer(text):
+            if pattern is _THEN and not (pressed or found):
+                continue
+            pressed = True
+            found.append((m.start(1), m.end(1), [key_icon(m.group(1))]))
+    found.sort()
+    kept = []
+    for item in found:
+        if kept and item[0] < kept[-1][1]:
+            continue
+        kept.append(item)
+    return kept
+
+
+def key_caps(text):
+    """The keys a step names, as groups of key-cap icons in text order:
+    "Press Alt+A, then 3" gives [["EVENT_ALT", "EVENT_A"], ["EVENT_THREEKEY"]]."""
+    return [icons for _, _, icons in _caps_found(clean_text(text))]
+
+
+_MODES = [
+    (re.compile(r"\bedit mode\b", re.I), "EDITMODE_HLT"),
+    (re.compile(r"\bobject mode\b", re.I), "OBJECT_DATAMODE"),
+    (re.compile(r"\bface select", re.I), "FACESEL"),
+    (re.compile(r"\bvertex select", re.I), "VERTEXSEL"),
+    (re.compile(r"\bedge select", re.I), "EDGESEL"),
+]
+_MOUSE = [
+    (re.compile(r"\bdrag", re.I), "MOUSE_LMB_DRAG"),
+    (re.compile(r"\bright-click", re.I), "MOUSE_RMB"),
+    (re.compile(r"\bdouble-click", re.I), "MOUSE_LMB_2X"),
+    (re.compile(r"\bscroll", re.I), "MOUSE_MMB_SCROLL"),
+    (re.compile(r"\bclick", re.I), "MOUSE_LMB"),
+    (re.compile(r"\bhover|\bmove the mouse", re.I), "MOUSE_MOVE"),
+]
+_HIGHLIGHT_ICONS = {"region": "RESTRICT_SELECT_OFF", "viewport_point": "PIVOT_CURSOR",
+                    "properties_tab": "PROPERTIES", "editor": "WINDOW", "hover_area": "WINDOW"}
+_LEAD = re.compile(r"^(?:Press|Hold|Tap|Hit)\s+(?:the\s+)?")
+
+
+def step_kind(text, highlight=None):
+    """The icon of the kind of command in a step: a mode switch, a menu path,
+    a mouse action, then the guide highlight (region, point, tab); None for a
+    plain key press, whose key caps say it all."""
+    for pattern, icon in _MODES:
+        if pattern.search(text):
+            return icon
+    if " > " in text:
+        return "COLLAPSEMENU"
+    for pattern, icon in _MOUSE:
+        if pattern.search(text):
+            return icon
+    return _HIGHLIGHT_ICONS.get((highlight or {}).get("kind"))
+
+
+def _short_text(text, found):
+    """The step text without its leading "Press <keys>": the caps show them."""
+    lead = _LEAD.match(text)
+    if not lead or not found or found[0][0] != lead.end():
+        return text
+    # Drop the keys that follow at once ("Press Alt+A, then 3, click" -> "Click").
+    pos = found[0][1]
+    for start, end, _ in found[1:]:
+        if re.fullmatch(r"(?:\s*(?:key)?[\s,]*(?:then|or)?\s*)", text[pos:start]):
+            pos = end
+        else:
+            break
+    rest = re.sub(r"^\s*key\b", "", text[pos:])
+    rest = re.sub(r"^[\s,.;:]*(?:(?:to|then|and)\s+)?", "", rest).strip()
+    if not rest:
+        return ""
+    return rest[0].upper() + rest[1:]
+
+
+def step_view(text, highlight=None):
+    """One step as a compact row: {"kind": icon or None, "caps": [[icon]],
+    "text": the short text}."""
+    clean = " ".join(clean_text(text).split())
+    found = _caps_found(clean)
+    return {"kind": step_kind(clean, highlight), "caps": [icons for _, _, icons in found],
+            "text": _short_text(clean, found)}
+
+
+def _step_rows(n, view, width, state="plain"):
+    """A step row, then the rest of its text as indented lines."""
+    prefix = (3 if n is not None else 0) + (3 if view["kind"] else 0) \
+        + 3 * sum(len(group) for group in view["caps"])
+    lines = wrap_text(view["text"], max(width - prefix, 10)) if view["text"] else []
+    first = lines[0] if lines else ""
+    rest = " ".join(lines[1:])
+    out = [("step", dict(view, n=n, text=first, state=state))]
+    out += [("text", line, "BLANK1") for line in wrap_text(rest, max(width - 3, 10))] if rest else []
+    return out
+
+
+_NUMBERED = re.compile(r"^\s*(\d+)[.)]\s+(.*)$")
+
+
+def _answer_text_rows(text, width, icon):
+    """An answer: its head lines as text, its numbered lines as step rows."""
+    shown = strip_addon_block(text)
+    head, steps, tail = [], [], []
+    for line in shown.split("\n"):
+        m = _NUMBERED.match(line)
+        if m:
+            steps.append([int(m.group(1)), m.group(2)])
+        elif steps and line.strip() and not tail:
+            steps[-1][1] += " " + line.strip()
+        elif steps:
+            if line.strip():
+                tail.append(line)
+        else:
+            head.append(line)
+    if not steps:
+        return _text_rows(shown, width, icon)
+    out = _text_rows("\n".join(head).strip(), width, icon) if "".join(head).strip() else []
+    for n, step in steps:
+        out += _step_rows(n, step_view(step), width)
+    if tail:
+        out += _text_rows("\n".join(tail), width)
+    return out
+
+
 def _newest_start(messages):
     """The index where the newest exchange starts: the last question, else
     the last entry."""
@@ -132,7 +331,8 @@ def older_messages(messages):
 
 
 def _entry_rows(entry, width):
-    rows = _text_rows(entry.get("text", ""), width, ROLE_ICONS.get(entry.get("role"), "NONE"))
+    rows = _answer_text_rows(entry.get("text", ""), width,
+                             ROLE_ICONS.get(entry.get("role"), "NONE"))
     if entry.get("meta"):
         rows.append(("meta", entry["meta"]))
     return rows
@@ -157,9 +357,10 @@ def answer_rows(messages, width):
 
 def rows(view, width):
     """The main panel rows. view: {"listen", "guide", "messages", "asks",
-    "speak"}; asks: ("thinking", seconds, id), ("queued", position, id) or
+    "speak", "speaking"}; asks: ("thinking", seconds, id), ("queued", position, id) or
     ("streaming", None, id); any ask puts Stop in place of Send."""
-    out = [("toolbar", toolbar(view["listen"], view.get("speak", True)))]
+    out = [("toolbar", toolbar(view["listen"], view.get("speak", True),
+                               view.get("speaking", False)))]
     line = LISTEN_LINES.get(view["listen"])
     if line:
         out.append(("line", line, "REC"))
@@ -176,9 +377,18 @@ def rows(view, width):
         out.append(("guide", "{}/{} {}".format(guide["step"], guide["total"], guide["title"])))
         steps = guide.get("steps") or []
         index = guide["step"] - 1
+        # The next action first: the current step, then the buttons, then the
+        # done steps as one dim line each. Later steps are not shown.
         if 0 <= index < len(steps):
-            out += _text_rows(steps[index].get("text", ""), width)
+            step = steps[index]
+            out += _step_rows(guide["step"], step_view(step.get("text", ""),
+                                                       step.get("highlight")),
+                              width, "current")
         out.append(("buttons", guide_buttons(guide)))
+        for n, step in enumerate(steps[:max(index, 0)], start=1):
+            text = _one_line(" ".join(clean_text(step.get("text", "")).split()), width - 6)
+            out.append(("step", {"n": n, "kind": "CHECKMARK", "caps": [], "text": text,
+                                 "state": "done"}))
     out += answer_rows(view.get("messages") or [], width)
     return out
 

@@ -65,10 +65,35 @@ def _draw_toolbar(layout, items, p):
             _button(group, item, p)
 
 
+def _draw_step(target, step):
+    """A step row: number, kind icon, key caps, short text. The current
+    guide step sits in its own box; a done step is dim. Returns the column
+    that takes the rest of the step text."""
+    col = target.box().column(align=True) if step["state"] == "current" else target
+    line = col.row(align=True)
+    line.alignment = "LEFT"
+    line.enabled = step["state"] != "done"
+    if step["n"] is not None:
+        line.label(text="{}.".format(step["n"]))
+    if step["kind"]:
+        line.label(text="", icon=step["kind"])
+    for i, group in enumerate(step["caps"]):
+        if i:
+            line.separator(factor=0.6)
+        for cap in group:
+            line.label(text="", icon=cap)
+    if step["text"]:
+        line.label(text=step["text"])
+    return col
+
+
 def _draw_rows(layout, rows, wm, p):
     target = layout
+    step_col = None
     for row in rows:
         kind = row[0]
+        if kind != "text" or row[2] != "BLANK1":
+            step_col = None if kind != "step" else step_col
         if kind == "toolbar":
             _draw_toolbar(layout, row[1], p)
         elif kind == "input":
@@ -95,8 +120,10 @@ def _draw_rows(layout, rows, wm, p):
             if row[2]:
                 op = line.operator("copilot.show_me", text="", icon="HIDE_OFF")
                 op.tab = row[2]
+        elif kind == "step":
+            step_col = _draw_step(target, row[1])
         elif kind == "text":
-            target.label(text=row[1], icon=row[2])
+            (step_col or target).label(text=row[1], icon=row[2])
         elif kind == "meta":
             target.label(text=row[1])
 
@@ -113,7 +140,8 @@ class VIEW3D_PT_copilot(bpy.types.Panel):
         state = operators.STATE
         p = prefs.addon_prefs(context)
         view = {"listen": state.listen, "guide": state.guide, "messages": state.messages,
-                "asks": _asks(state), "speak": p is not None}
+                "asks": _asks(state), "speak": p is not None,
+                "speaking": state.speak_id is not None or bool(state.speech)}
         rows = pm.rows(view, panel_wrap_width(context))
         _draw_rows(self.layout, rows, context.window_manager, p)
 
@@ -139,11 +167,7 @@ class VIEW3D_PT_copilot_history(bpy.types.Panel):
         width = panel_wrap_width(context)
         for entry in pm.older_messages(operators.STATE.messages):
             col = self.layout.box().column(align=True)
-            for row in pm.history_rows([entry], width):
-                if row[0] == "text":
-                    col.label(text=row[1], icon=row[2])
-                else:
-                    col.label(text=row[1])
+            _draw_rows(col, pm.history_rows([entry], width), context.window_manager, None)
 
 
 class VIEW3D_PT_copilot_details(bpy.types.Panel):

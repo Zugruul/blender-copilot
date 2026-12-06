@@ -125,6 +125,9 @@ class CheckLayout:
     def separator_spacer(self):
         self.calls.append(("spacer", ""))
 
+    def separator(self, factor=1.0, **kwargs):
+        self.calls.append(("separator", ""))
+
     def prop(self, data, prop, text=None, icon="NONE", **kwargs):
         expect(prop in data.bl_rna.properties.keys(),
                "{} has no property {!r}".format(type(data).__name__, prop))
