@@ -313,16 +313,18 @@ def setx_help(env_var):
     return 'Windows: setx {} "<your key>", then restart Blender.'.format(env_var)
 
 
-def totals_line(totals):
-    """The session cost and latency per provider with answers."""
+def totals_line(totals, subscription=False):
+    """The session cost and latency per provider with answers; a
+    subscription has no charge per answer, so its line has no dollar value."""
     parts = []
     for item in totals or ():
         answers = int(item.get("answers") or 0)
         if answers <= 0:
             continue
-        parts.append("{} {} answer{}, ${:.4f}, {:.0f} ms each".format(
+        cost = "" if subscription else ", ${:.4f}".format(float(item.get("cost_usd") or 0.0))
+        parts.append("{} {} answer{}{}, {:.0f} ms each".format(
             LABELS.get(item.get("provider"), item.get("provider")), answers,
-            "" if answers == 1 else "s", float(item.get("cost_usd") or 0.0),
+            "" if answers == 1 else "s", cost,
             float(item.get("latency_ms") or 0.0) / answers))
     return "Session: " + "; ".join(parts) if parts else ""
 

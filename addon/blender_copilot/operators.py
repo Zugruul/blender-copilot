@@ -13,6 +13,7 @@ import os
 import bpy
 
 from . import highlight, prefs
+from . import panel_model as pm
 from . import settings_model as sm
 from .core_client import CoreClient, resolve_command
 from .highlight_target import format_usage, plan_highlight
@@ -60,11 +61,7 @@ class _State:
     session_items = []  # the drop-down items (Blender needs a kept reference)
 
 
-LISTEN_LINES = {
-    "starting": "Starting the microphone…",
-    "listening": "Listening… press Stop to send",
-    "transcribing": "Transcribing…",
-}
+LISTEN_LINES = pm.LISTEN_LINES
 TEXT_NOTHING_HEARD = "Nothing was heard. Press Listen and speak, or type the question."
 
 
@@ -96,9 +93,7 @@ def _note(role, text):
 
 def memory_line(memory):
     """The panel line for the conversation memory."""
-    return "Memory: {} turns · {}/{} tokens".format(
-        memory.get("turns", 0), memory.get("tokens", 0), memory.get("budget", 0)
-    )
+    return pm.memory_line(memory)
 
 
 def _redraw():
@@ -674,6 +669,10 @@ class COPILOT_OT_listen(bpy.types.Operator):
     bl_idname = "copilot.listen"
     bl_label = "Listen"
 
+    @classmethod
+    def description(cls, context, properties):
+        return pm.listen_description(STATE.listen)
+
     def execute(self, context):
         if STATE.listen == "idle":
             stop_speaking()
@@ -972,6 +971,10 @@ class COPILOT_OT_show_me(bpy.types.Operator):
     bl_label = "Show me"
 
     tab: bpy.props.StringProperty(name="Tab", default="")
+
+    @classmethod
+    def description(cls, context, properties):
+        return pm.show_me_description(getattr(properties, "tab", ""))
 
     def execute(self, context):
         area, space = _properties_space(context)

@@ -165,10 +165,15 @@ def _latency(ms):
 
 
 def format_usage(reply):
-    """One line: source, latency, cost and tokens of a reply."""
+    """One line: source, latency, cost and tokens of a reply. A CLI
+    (subscription) answer has no charge per answer, so it has no dollar value."""
     usage = reply.get("usage") or {}
     latency = _latency(float(usage.get("latency_ms") or 0.0))
     cost = usage.get("cost_usd")
+    if usage.get("access") == "cli":
+        tokens = "{} in / {} out".format(usage.get("input_tokens", 0),
+                                         usage.get("output_tokens", 0))
+        return "LLM {} · {} · {}".format(usage.get("model", "?"), latency, tokens)
     if cost is None:
         cost_text = "cost unknown"
     elif cost == 0:
