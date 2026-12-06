@@ -298,6 +298,29 @@ class VoiceUiTest(unittest.TestCase):
                  if c.kwargs.get("name") == "Speak answers"]
         self.assertTrue(speak and speak[0].get("description"), speak)
 
+    def test_stop_speech_stops_at_once_and_keeps_the_toggle(self):
+        self.settings.update(speak_answers=True)
+        self.ops.STATE.speak_id = 21
+        self.ops.STATE.speech = ["Then press E."]
+        layout = self._draw()
+        self.assertIn("copilot.stop_speech", layout.kinds("operator"))
+        cls = self.ops.COPILOT_OT_stop_speech
+        self.assertTrue((cls.__doc__ or "").strip())
+        self.assertIn(cls, self.ops.CLASSES)
+        self.assertEqual(cls().execute(mock.MagicMock()), {"FINISHED"})
+        self.client.speak_stop.assert_called_once_with()
+        self.assertIsNone(self.ops.STATE.speak_id)
+        self.assertEqual(self.ops.STATE.speech, [])
+        self.assertTrue(self.settings["speak_answers"])
+        self.assertNotIn("copilot.stop_speech", self._draw().kinds("operator"))
+
+    def test_streamed_json_is_never_spoken(self):
+        self.settings.update(speak_answers=True)
+        self.ops._speech_feed(11, 'Press E.\n```json\n{"highlight": {"kind": "none"}}\n```',
+                              final=True)
+        spoken = [c.args[0] for c in self.client.speak.call_args_list] + self.ops.STATE.speech
+        self.assertEqual(spoken, ["Press E."])
+
     def test_the_listen_tooltip_says_the_state(self):
         texts = set()
         for listen in ("idle", "starting", "listening", "transcribing"):

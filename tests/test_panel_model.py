@@ -24,7 +24,8 @@ def _msg(role, text, meta="", tab=None):
 
 
 def _view(**kw):
-    view = {"listen": "idle", "guide": None, "messages": [], "asks": [], "speak": True}
+    view = {"listen": "idle", "guide": None, "messages": [], "asks": [], "speak": True,
+            "speaking": False}
     view.update(kw)
     return view
 
@@ -162,7 +163,9 @@ class RowsTest(unittest.TestCase):
     def test_guide_strip_says_n_of_total_and_the_step_text(self):
         rows = pm.rows(_view(guide=GUIDE), 40)
         self.assertIn(("guide", "2/3 Make a point"), rows)
-        self.assertIn(("text", "Press M, then At Center.", "NONE"), rows)
+        step = next(r[1] for r in rows if r[0] == "step")
+        self.assertEqual((step["caps"], step["text"], step["state"]),
+                         ([["EVENT_M"]], "At Center.", "current"))
 
     def test_guide_buttons_middle_step(self):
         buttons = next(r[1] for r in pm.rows(_view(guide=GUIDE), 40) if r[0] == "buttons")
