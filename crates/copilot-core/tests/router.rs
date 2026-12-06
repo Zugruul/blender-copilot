@@ -212,7 +212,13 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
             o.clone(),
         ),
         ("make_point", "make it pointy", "sharp tip", o.clone()),
-        ("shade_flat", "flat shading", "low poly look", o),
+        ("shade_flat", "flat shading", "low poly look", o.clone()),
+        (
+            "subdivision_surface",
+            "make the cube smoother",
+            "add a subdivision surface",
+            o,
+        ),
     ]
 }
 
@@ -615,4 +621,59 @@ fn an_exact_phrase_over_a_blocked_loose_span_wins() {
         .unwrap();
     assert_eq!(hit.intent_id, "scale");
     assert!(hit.text.contains("bottom"), "{}", hit.text);
+}
+
+#[test]
+fn smoother_names_the_subdivision_surface_in_the_modifier_tab() {
+    let router = Router::new();
+    for mode in [Mode::Object, Mode::EditMesh] {
+        for question in [
+            "make the cube smoother",
+            "how do I make it smoother",
+            "add a subdivision surface modifier",
+        ] {
+            let hit = router
+                .route(question, &ctx_with(mode.clone(), "MESH"))
+                .unwrap_or_else(|| panic!("no intent for {question:?}"));
+            assert_eq!(hit.intent_id, "subdivision_surface", "{question:?}");
+            assert!(hit.mode_ok);
+            assert!(hit.text.contains("Subdivision Surface"), "{}", hit.text);
+            assert_eq!(
+                hit.highlight,
+                Highlight::PropertiesTab {
+                    tab: "MODIFIER".to_string()
+                }
+            );
+        }
+    }
+    // Smooth shading stays its own intent.
+    let hit = router.route("shade smooth", &ctx(Mode::Object)).unwrap();
+    assert_eq!(hit.intent_id, "shade_smooth");
+}
+
+#[test]
+fn smooth_questions_about_shading_normals_vertices_or_brushes_are_not_subdivision() {
+    let router = Router::new();
+    for question in [
+        "shade it smooth",
+        "shade the object smooth",
+        "make the shading smoother",
+        "auto smooth",
+        "smooth normals",
+        "make the normals smoother",
+        "smooth vertices",
+        "smooth the mesh",
+        "smoothen the vertices",
+        "smooth brush",
+        "make the brush smoother",
+    ] {
+        for mode in [Mode::Object, Mode::EditMesh] {
+            let hit = router.route(question, &ctx_with(mode.clone(), "MESH"));
+            assert!(
+                hit.as_ref()
+                    .is_none_or(|h| h.intent_id != "subdivision_surface"),
+                "{question:?} in {mode:?} gave {hit:?}"
+            );
+        }
+    }
 }

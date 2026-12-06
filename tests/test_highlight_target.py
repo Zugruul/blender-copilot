@@ -1,11 +1,17 @@
 """Reply → highlight plan mapping, and panel text helpers (no bpy)."""
 
+import types
 import unittest
 
 import _paths  # noqa: F401
 
 from blender_copilot import highlight_target
-from blender_copilot.highlight_target import format_usage, plan_highlight, wrap_text
+from blender_copilot.highlight_target import (
+    format_usage,
+    panel_wrap_width,
+    plan_highlight,
+    wrap_text,
+)
 
 
 class PlanHighlightTest(unittest.TestCase):
@@ -71,6 +77,34 @@ class FormatTest(unittest.TestCase):
     def test_wrap_text_keeps_line_breaks(self):
         self.assertEqual(wrap_text("one two three\nfour", 8), ["one two", "three", "four"])
         self.assertEqual(wrap_text("", 10), [])
+
+
+def _context(region_width, view_scale, system_scale):
+    ns = types.SimpleNamespace
+    return ns(
+        region=ns(width=region_width),
+        preferences=ns(view=ns(ui_scale=view_scale), system=ns(ui_scale=system_scale)),
+    )
+
+
+class PanelWrapWidthTest(unittest.TestCase):
+    # Seen on Windows at 150 % display scale: Resolution Scale 1.0, a 364 px
+    # sidebar, and Blender cut the answer in the middle ("press E. ...ress E").
+    def test_uses_the_system_scale_with_the_os_dpi(self):
+        width = panel_wrap_width(_context(364, 1.0, 1.5))
+        self.assertLessEqual(width, 30)
+        self.assertGreaterEqual(width, 20)
+
+    def test_a_larger_scale_gives_fewer_characters(self):
+        self.assertLess(panel_wrap_width(_context(400, 1.0, 2.0)),
+                        panel_wrap_width(_context(400, 1.0, 1.0)))
+
+    def test_a_narrow_panel_still_gets_a_few_characters(self):
+        self.assertEqual(panel_wrap_width(_context(50, 1.0, 1.0)), 10)
+
+    def test_a_bad_scale_counts_as_one(self):
+        self.assertEqual(panel_wrap_width(_context(400, 1.0, 0)),
+                         panel_wrap_width(_context(400, 1.0, 1.0)))
 
 
 if __name__ == "__main__":

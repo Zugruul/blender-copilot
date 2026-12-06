@@ -36,8 +36,8 @@ Manual test: `copilot-cli ask "how do I bevel?"` prints one JSON answer line.
 
 ## 2. Install the addon
 
-1. Make the zip: `python3 scripts/package_addon.py` (Windows: `py scripts\package_addon.py`). It writes `dist/blender_copilot-<version>.zip`.
-2. Blender > Edit > Preferences > Add-ons > Install from Disk, pick the zip, enable **Blender Copilot**.
+1. Make the zip: `python3 scripts/package_addon.py` (Windows: see [Windows](#windows), step 2). It writes `dist/blender_copilot-<version>.zip`.
+2. Blender > Edit > Preferences > Add-ons. Open the drop-down arrow at the top right of the add-on list and select **Install from Disk**. Pick the zip. **Blender Copilot** is enabled at once when **Enable on Install** is on (the default); else tick its checkbox.
 3. In the addon preferences, set **Core path** to the full path of `copilot-cli` (`copilot-cli.exe` on Windows). Alternatives: set `BLENDER_COPILOT_CORE`, or put the binary in `blender_copilot/bin/` of the installed addon.
 
 The zip is a legacy add-on (one folder `blender_copilot/` with `__init__.py` and `bl_info`), not a Blender 4.2 extension: there is no `blender_manifest.toml`. Blender 4.2 and later install it from disk.
@@ -54,14 +54,17 @@ The zip holds no core binary, for two reasons:
    cargo build --release -p copilot-cli
    ```
    The binary is `target\release\copilot-cli.exe`. Copy it to a fixed folder, for example `C:\Tools\blender-copilot\copilot-cli.exe`. A binary built in WSL or Linux does not run on Windows.
-2. Make the zip (`py scripts\package_addon.py`), or copy `dist\blender_copilot-<version>.zip` from a Linux or WSL build: the zip is the same for all platforms.
-3. In Blender 4.2 or later: Edit > Preferences > Add-ons > Install from Disk. Pick the zip. Enable **Blender Copilot**.
+2. Make the zip in the repository folder with any Python 3:
+   - `py scripts\package_addon.py` (the python.org launcher), or `python scripts\package_addon.py`.
+   - With no Python on Windows, use the Python inside Blender: `<Blender folder>\4.5\python\bin\python.exe scripts\package_addon.py`.
+   - Or copy `dist\blender_copilot-<version>.zip` from a Linux or WSL build: the zip has the same bytes on all platforms.
+3. In Blender 4.2 or later: Edit > Preferences > Add-ons. Open the drop-down arrow at the top right of the add-on list and select **Install from Disk**. Pick the zip and select **Install from Disk**. **Enable on Install** is on by default, so **Blender Copilot** is enabled at once (its checkbox is ticked). Else tick its checkbox.
 4. Open the addon preferences (the arrow next to **Blender Copilot**). Set **Core path** to `C:\Tools\blender-copilot\copilot-cli.exe`.
 5. Optional, for open questions: set `XAI_API_KEY` as a user variable.
    - PowerShell or cmd: `setx XAI_API_KEY "<your key>"`.
    - Or: System Properties > Environment Variables > User variables > New.
    - Close and start Blender again: a running Blender does not see a new variable.
-6. In the 3D Viewport, press N. Open the **Copilot** tab. Type a question (for example `how do I extrude?`) and press the play button.
+6. Close the Preferences window (Blender saves the preferences by itself). Put the mouse on the 3D Viewport and press N: the sidebar opens, often on its **Item** tab. Click the vertical **Copilot** tab at the right edge of the sidebar. Click the text field, type a question (for example `how do I extrude?`), press Enter, then click the play button.
 
 ### Troubleshooting (Windows)
 
@@ -72,6 +75,7 @@ The zip holds no core binary, for two reasons:
 | "Core version mismatch: rebuild copilot-cli." | The binary is older than the addon. Build it again from the same checkout as the zip. |
 | Shortcut answers work, open questions give an error | `XAI_API_KEY` is not set for Blender. Set it with `setx`, then restart Blender. A variable set in WSL is not seen by Windows programs. |
 | No **Copilot** tab | The addon is not enabled, or the sidebar is closed. Enable it in Preferences, then press N in the 3D Viewport. |
+| No **Install from Disk** in Preferences > Add-ons | It is in the drop-down arrow at the top right of the add-on list. |
 | Install from Disk shows an error | Pick the zip itself, not a folder. Do not unzip it first. |
 
 ## 3. Environment
@@ -119,6 +123,6 @@ The Rust code follows the [Google Rust style guide](https://google.github.io/sty
 
 ## Limits of the PoC
 
-- Tested in a real Blender 4.5 LTS in background mode only (section 5). Background mode has no GPU, so the draw callbacks of the highlights (key label, ring, outline) do not run there; check them by hand in a Blender with a window.
+- The automatic test runs Blender 4.5 LTS in background mode only (section 5). Background mode has no GPU, so the draw callbacks of the highlights (key label, ring, outline) do not run there. They were checked by hand in the GUI Blender 4.5.17 on Windows: [docs/validation/windows-validation.md](docs/validation/windows-validation.md).
 - The cost assumes that xAI's `output_tokens` includes the reasoning tokens (as in the OpenAI-compatible Responses API). Check one real reply.
 - Out of scope: voice, screenshots to a vision model, exact rings on single buttons, embeddings, an extension manifest.

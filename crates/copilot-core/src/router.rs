@@ -62,6 +62,12 @@ const TARGET_WORDS: &[&str] = &[
     "scene",
     "scenes",
     "animation",
+    "shade",
+    "shading",
+    "normal",
+    "normals",
+    "brush",
+    "brushes",
 ];
 
 /// Position words: they may sit in a loose gap and fill the part slot.
@@ -448,6 +454,23 @@ const INTENTS: &[Intent] = &[
         steps: "In the Properties editor open the Modifier tab (wrench), click Add Modifier.",
         show: Show::PropertiesTab("MODIFIER"),
         operators: &["object.modifier_add"],
+        ..BASE
+    },
+    Intent {
+        id: "subdivision_surface",
+        title: "Subdivision Surface",
+        phrases: &[
+            "smoother",
+            "subdivision surface",
+            "subdivision surface modifier",
+            "subsurf",
+        ],
+        mode: ModeNeed::Any,
+        keys: &[],
+        steps: "In the Properties editor open the Modifier tab (wrench), click Add Modifier > \
+                Generate > Subdivision Surface. Raise Levels for a smoother shape.",
+        show: Show::PropertiesTab("MODIFIER"),
+        operators: &["object.subdivision_set"],
         ..BASE
     },
     Intent {

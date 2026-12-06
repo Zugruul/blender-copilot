@@ -3,9 +3,8 @@
 import bpy
 
 from . import operators
-from .highlight_target import wrap_text
+from .highlight_target import panel_wrap_width, wrap_text
 
-CHARS_PER_PX = 1 / 7.0
 SHOWN_MESSAGES = 6
 ROLE_ICONS = {"you": "USER", "copilot": "LIGHT", "error": "ERROR"}
 
@@ -47,7 +46,7 @@ class VIEW3D_PT_copilot(bpy.types.Panel):
         row.prop(wm, "copilot_question", text="")
         row.operator("copilot.ask", text="", icon="PLAY")
 
-        width = max(int(context.region.width * CHARS_PER_PX / context.preferences.view.ui_scale), 20)
+        width = panel_wrap_width(context)
         client = operators.STATE.client
         if client is not None:
             for request_id in sorted(client.pending()):

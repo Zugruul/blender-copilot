@@ -4,6 +4,12 @@ import textwrap
 
 CLEAR_AFTER_S = 8.0
 
+# Panel label text: the average character width and the room taken by the
+# box border, padding and the first line's icon, in pixels at scale 1.0.
+CHAR_PX = 7.0
+PANEL_MARGIN_PX = 48.0
+MIN_WRAP_CHARS = 10
+
 TAB_NAMES = {
     "TOOL": "Tool",
     "RENDER": "Render",
@@ -161,6 +167,20 @@ def format_usage(reply):
     if usage.get("reasoning_tokens"):
         tokens += " ({} reasoning)".format(usage["reasoning_tokens"])
     return "LLM {} · {} · {} · {}".format(usage.get("model", "?"), latency, cost_text, tokens)
+
+
+def panel_wrap_width(context):
+    """Characters per panel label line, so Blender does not cut the text.
+
+    preferences.system.ui_scale is the Resolution Scale times the OS display
+    scale (150 % on many Windows laptops); preferences.view.ui_scale is only
+    the Resolution Scale, and with it the lines were too long.
+    """
+    scale = float(context.preferences.system.ui_scale or 0.0)
+    if scale <= 0:
+        scale = 1.0
+    usable = context.region.width - PANEL_MARGIN_PX * scale
+    return max(int(usable / (CHAR_PX * scale)), MIN_WRAP_CHARS)
 
 
 def wrap_text(text, width):
