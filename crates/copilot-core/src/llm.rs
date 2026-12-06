@@ -34,11 +34,14 @@ pub const MAX_MODEL_CHARS: usize = 64;
 /// The timeout of one LLM call. The addon waits 25 s for a reply.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
-const SYSTEM_PROMPT: &str = "You are a Blender 4.x tutor for a beginner. Answer in short \
-numbered steps. Name the editor, the tab and the shortcut keys. Teach; do not write Python \
-scripts. Use the context JSON to adapt the answer to the current mode, selection, the area \
-under the mouse (hover) and the button the user asks about (button). End with one line of \
-JSON and nothing after it: {\"highlight\": H}, where H is one of \
+const SYSTEM_PROMPT: &str = "You are a Blender 4.x tutor for a beginner. Answer in plain \
+text with no Markdown (no **, __, # or backticks). Give short numbered steps: one action per \
+step, at most 12 words a step, no paragraphs. Write keys as Ctrl+B or Shift+click, menus as \
+Object > Apply > Scale, modes as Edit Mode or Face select. Name the editor, the tab and the \
+shortcut keys. Teach; do not write Python scripts. Use the context JSON to adapt the answer \
+to the current mode, selection, the area under the mouse (hover) and the button the user \
+asks about (button). End with one line of JSON, with no code fence and nothing after it; it \
+is for the addon and is never shown: {\"highlight\": H}, where H is one of \
 {\"kind\":\"key\",\"keys\":[\"Ctrl\",\"B\"]}, \
 {\"kind\":\"viewport_point\",\"keys\":[\"E\"]}, \
 {\"kind\":\"properties_tab\",\"tab\":\"MODIFIER\"} (a SpaceProperties.context identifier), \
@@ -584,33 +587,147 @@ pub fn split_highlight(text: &str) -> (String, Highlight) {
     (text, highlight)
 }
 
-/// Splits the final JSON line off an answer: `{"highlight": H}` or
-/// `{"highlight": H, "steps": [...]}`.
-///
-/// The highlight is [`Highlight::None`] when it has an unknown kind or a bad
-/// region type; the line is still removed. The steps come back raw, for
-/// [`crate::guide`] to validate. When the last line is not such a JSON
-/// object, the text stays as it is.
-pub fn split_reply(text: &str) -> (String, Highlight, Option<Vec<Value>>) {
-    let mut lines: Vec<&str> = text.trim_end().lines().collect();
-    while lines.last().is_some_and(|l| l.trim().starts_with("```")) {
-        lines.pop();
+/// Keys that mark a JSON block as meant for the addon.
+const ADDON_KEYS: [&str; 3] = ["\"highlight\"", "\"steps\"", "\"done_when\""];
+
+fn is_fence(line: &str) -> bool {
+    line.trim_start().starts_with("```")
+}
+
+fn for_addon(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '[']) && ADDON_KEYS.iter().any(|k| text.contains(k))
+}
+
+/// Whether a parsed value is an addon block: an object with a highlight or
+/// steps (also the nested shape), or a non-empty array of step objects.
+fn is_addon_value(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key("highlight") || map.contains_key("steps"),
+        Value::Array(items) => !items.is_empty() && items.iter().all(Value::is_object),
+        _ => false,
     }
-    let parsed = lines
-        .last()
-        .and_then(|last| serde_json::from_str::<Value>(last.trim()).ok())
-        .filter(|value| value.get("highlight").is_some());
-    let Some(line) = parsed else {
-        return (text.trim().to_string(), Highlight::None, None);
-    };
-    lines.pop();
-    while lines.last().is_some_and(|l| l.trim().starts_with("```")) {
-        lines.pop();
+}
+
+/// Whether a fence body is meant for the addon: it names an addon key and,
+/// when it parses, it is an addon block.
+fn fence_for_addon(body: &str) -> bool {
+    for_addon(body) && json_prefix(body.trim()).is_none_or(|(value, _)| is_addon_value(&value))
+}
+
+/// The first JSON value at the start of `text` and the text after it.
+fn json_prefix(text: &str) -> Option<(Value, &str)> {
+    let mut stream = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+    let value = stream.next()?.ok()?;
+    Some((value, &text[stream.byte_offset()..]))
+}
+
+/// Cuts the addon block out of an answer: (the text to show, the block's
+/// value if it parses, whether a block was found). A fenced block (its
+/// closing fence may be missing) or a JSON value that starts a line counts
+/// when it holds one of [`ADDON_KEYS`]. Text after the block stays.
+fn take_addon_block(text: &str) -> (String, Option<Value>, bool) {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    // The last fenced block meant for the addon.
+    let mut fences = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if is_fence(lines[i]) {
+            let end = (i + 1..lines.len())
+                .find(|&j| is_fence(lines[j]))
+                .unwrap_or(lines.len());
+            fences.push((i, end));
+            i = end + 1;
+        } else {
+            i += 1;
+        }
     }
-    let highlight = line
+    if let Some(&(open, close)) = fences
+        .iter()
+        .rev()
+        .find(|(open, close)| fence_for_addon(&lines[open + 1..*close].join("\n")))
+    {
+        let body = lines[open + 1..close].join("\n");
+        let (value, rest) = match json_prefix(body.trim()) {
+            Some((value, rest)) => (Some(value), rest.trim().to_string()),
+            None => (None, String::new()),
+        };
+        let mut shown: Vec<&str> = lines[..open].to_vec();
+        if !rest.is_empty() {
+            shown.push(&rest);
+        }
+        shown.extend(lines.get(close + 1..).unwrap_or_default());
+        return (join_shown(&shown), value, true);
+    }
+    // A JSON value that starts a line: the earliest that parses.
+    let starts: Vec<usize> = (0..lines.len())
+        .filter(|&i| for_addon(&lines[i..].join("\n")))
+        .collect();
+    for &start in &starts {
+        let tail = lines[start..].join("\n");
+        if let Some((value, rest)) = json_prefix(tail.trim_start()) {
+            if !is_addon_value(&value) {
+                continue;
+            }
+            let rest = rest.trim();
+            let mut shown: Vec<&str> = lines[..start].to_vec();
+            if !rest.is_empty() {
+                shown.push(rest);
+            }
+            return (join_shown(&shown), Some(value), true);
+        }
+    }
+    // A block that does not parse: hide it from the last line that starts one.
+    if let Some(&start) = starts.last() {
+        return (join_shown(&lines[..start]), None, true);
+    }
+    (text.trim().to_string(), None, false)
+}
+
+fn join_shown(lines: &[&str]) -> String {
+    lines.join("\n").trim().to_string()
+}
+
+/// The highlight and the steps of an addon block. Accepts `{"highlight": H,
+/// "steps": [...]}`, the nested `{"steps": {"highlight": H, "steps": [...]}}`
+/// and a bare step array.
+fn block_parts(value: &Value) -> (Highlight, Option<Vec<Value>>) {
+    if let Some(steps) = value.as_array() {
+        return (Highlight::None, Some(steps.clone()));
+    }
+    let inner = value.get("steps").filter(|s| s.is_object());
+    let highlight = value
         .get("highlight")
+        .or_else(|| inner.and_then(|i| i.get("highlight")))
         .map(Highlight::from_value)
         .unwrap_or_default();
-    let steps = line.get("steps").and_then(Value::as_array).cloned();
-    (lines.join("\n").trim().to_string(), highlight, steps)
+    let steps = inner
+        .map_or(value, |i| i)
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned();
+    (highlight, steps)
+}
+
+/// Splits the addon block off an answer: `{"highlight": H}` or
+/// `{"highlight": H, "steps": [...]}`, also in a code fence, over several
+/// lines, in the nested `steps` shape or with text after it.
+///
+/// The block is never part of the shown text. The highlight is
+/// [`Highlight::None`] when it has an unknown kind or a bad region type. The
+/// steps come back raw, for [`crate::guide`] to validate. A block that does
+/// not parse is hidden too (and logged); the highlight is then none.
+pub fn split_reply(text: &str) -> (String, Highlight, Option<Vec<Value>>) {
+    let (shown, value, found) = take_addon_block(text);
+    match value {
+        Some(value) => {
+            let (highlight, steps) = block_parts(&value);
+            (shown, highlight, steps)
+        }
+        None => {
+            if found {
+                eprintln!("copilot-core: hid an addon JSON block that does not parse");
+            }
+            (shown, Highlight::None, None)
+        }
+    }
 }

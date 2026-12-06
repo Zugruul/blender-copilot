@@ -122,6 +122,12 @@ class CheckLayout:
 
     row = column = box = split = _child
 
+    def separator_spacer(self):
+        self.calls.append(("spacer", ""))
+
+    def separator(self, factor=1.0, **kwargs):
+        self.calls.append(("separator", ""))
+
     def prop(self, data, prop, text=None, icon="NONE", **kwargs):
         expect(prop in data.bl_rna.properties.keys(),
                "{} has no property {!r}".format(type(data).__name__, prop))
@@ -140,16 +146,17 @@ class CheckLayout:
         return _OperatorProps(getattr(getattr(bpy.ops, module), name).get_rna_type())
 
 
-def draw_panel():
-    """Calls the panel's draw() with a checking layout, in the sidebar context."""
-    panel_cls = bpy.types.VIEW3D_PT_copilot
+def draw_panel(name="VIEW3D_PT_copilot", method="draw"):
+    """Calls a panel's draw() (or a header method) with a checking layout, in
+    the sidebar context."""
+    panel_cls = getattr(bpy.types, name)
     calls = []
     fake = type("PanelSelf", (), {"layout": CheckLayout(calls)})()
     with _override("VIEW_3D", "UI"):
         context = bpy.context
         poll = getattr(panel_cls, "poll", None)
-        expect(poll is None or poll(context), "panel poll() is False in the 3D Viewport")
-        panel_cls.draw(fake, context)
+        expect(poll is None or poll(context), "{} poll() is False in the 3D Viewport".format(name))
+        getattr(panel_cls, method)(fake, context)
     return calls
 
 
@@ -352,7 +359,7 @@ def v2_checks(core_path):
             with _override("VIEW_3D"):
                 bpy.ops.copilot.clear_highlight()
                 bpy.ops.object.mode_set(mode="OBJECT")
-        expect("press E" in answer["text"], "text {!r}".format(answer["text"]))
+        expect("press e" in answer["text"].lower(), "text {!r}".format(answer["text"]))
         expect(answer["meta"].startswith("router"), "meta {!r}".format(answer["meta"]))
         expect(plan["outline"] == {"area_type": "VIEW_3D", "region_type": "TOOLS"},
                "plan {!r}".format(plan))
@@ -360,7 +367,7 @@ def v2_checks(core_path):
         expect(pulsing, "no pulse timer")
         expect(not highlight.STATE.handles and highlight.STATE.plan is None, "not cleared")
         expect(not bpy.app.timers.is_registered(highlight._pulse_tick), "pulse timer left")
-        expect("press E" in by_operator["text"], "operator text {!r}".format(by_operator["text"]))
+        expect("press e" in by_operator["text"].lower(), "operator text {!r}".format(by_operator["text"]))
         return answer["text"][:60]
 
     @check("v2 6: Ask here keeps the area under the mouse")
@@ -398,7 +405,7 @@ def v2_checks(core_path):
                 bpy.ops.object.mode_set(mode="OBJECT")
         flat = ask("make faces look flat")
         view = ask("make the view smaller")
-        expect(top["meta"].startswith("router") and "press S" in top["text"],
+        expect(top["meta"].startswith("router") and "press s" in top["text"].lower(),
                "top {!r}".format(top))
         expect(flat["meta"].startswith("router") and "Shade Flat" in flat["text"],
                "flat {!r}".format(flat))
@@ -506,15 +513,16 @@ def ux_checks():
     sm = sys.modules[MODULE + ".settings_model"]
     prefs_mod = sys.modules[MODULE + ".prefs"]
 
-    @check("ux 1: chat layout: answers above, input row, then tool row")
+    @check("ux 1: icon toolbar, input row, then the answer; History and Details closed")
     def _():
         if not ops.STATE.messages:
             ask(ROUTER_QUESTION)
+        ask(ROUTER_QUESTION)  # a second question: the first goes to History
         calls = draw_panel()
         flat = [value for _kind, value in calls]
-        want = ["copilot_question", "copilot.ask", "copilot.listen", "speak_answers",
-                "copilot.settings", "copilot.new_chat", "copilot.ask_here",
-                "copilot.clear_highlight"]
+        want = ["copilot.listen", "speak_answers", "copilot.ask_here",
+                "copilot.clear_highlight", "copilot.new_chat", "copilot.settings",
+                "copilot_question", "copilot.ask"]
         missing = [w for w in want if w not in flat]
         expect(not missing, "missing {}: {}".format(missing, flat))
         order = [flat.index(w) for w in want]
@@ -522,8 +530,19 @@ def ux_checks():
         last_text = ops.STATE.messages[-1]["text"].split()[0]
         first_answer = next(i for i, v in enumerate(flat) if isinstance(v, str)
                             and v.startswith(last_text))
-        expect(first_answer < flat.index("copilot_question"), "answer below the input")
-        return " < ".join(want)
+        expect(first_answer > flat.index("copilot.ask"), "answer above the input")
+        expect("copilot_session" not in flat, "session drop-down in the main panel")
+        for name in ("VIEW3D_PT_copilot_history", "VIEW3D_PT_copilot_details"):
+            cls = getattr(bpy.types, name)
+            expect(cls.bl_parent_id == "VIEW3D_PT_copilot", "{} parent".format(name))
+            expect("DEFAULT_CLOSED" in cls.bl_options, "{} not closed".format(name))
+        details = [v for _k, v in draw_panel("VIEW3D_PT_copilot_details")]
+        for w in ("copilot_session", "copilot.new_session", "copilot.clear_session"):
+            expect(w in details, "Details has no {}: {}".format(w, details))
+        hint = draw_panel("VIEW3D_PT_copilot_details", "draw_header_preset")
+        history = draw_panel("VIEW3D_PT_copilot_history", "draw_header")
+        draw_panel("VIEW3D_PT_copilot_history")
+        return "{} | Details: {} | {}".format(" < ".join(want), hint[0][1], history[0][1])
 
     @check("ux 2: every provider shows 'key not set' without the key variables")
     def _():
@@ -549,7 +568,7 @@ def ux_checks():
         props = [v for k, v in calls if k == "prop"]
         labels = [v for k, v in calls if k == "label"]
         for name in ("provider", "model_xai", "core_path", "stt_model", "mic_device",
-                     "speak_answers", "tts_voice", "tts_rate"):
+                     "speak_answers", "tts_voice_pick", "tts_rate"):
             expect(name in props, "no {} in {}".format(name, props))
         expect(not [p for p in props if "key" in p.lower()], "key field in {}".format(props))
         expect(any("setx XAI_API_KEY" in t for t in labels), "no setx help: {}".format(labels))
@@ -858,7 +877,7 @@ def main():
     def _():
         answer, thinking = ask_through_addon(ROUTER_QUESTION, ROUTER_TIMEOUT_S)
         expect(answer["role"] == "copilot", "answer is {!r}: {}".format(answer["role"], answer["text"]))
-        expect(ROUTER_SHORTCUT in answer["text"], "no {!r} in {!r}".format(ROUTER_SHORTCUT, answer["text"]))
+        expect(ROUTER_SHORTCUT.lower() in answer["text"].lower(), "no {!r} in {!r}".format(ROUTER_SHORTCUT, answer["text"]))
         expect(answer["meta"].startswith("router"), "meta {!r}".format(answer["meta"]))
         expect(any(kind == "label" and text.startswith("Thinking") for kind, text in thinking),
                "panel drew no Thinking line while the request waited")

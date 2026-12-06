@@ -1,0 +1,1008 @@
+<!doctype html>
+<html lang="en">
+<!--
+  ui-options.html — template for the ui-design plugin's options page (Iterative UI mode).
+  The agent copies this file to docs/ui-options/<design-id>.html and:
+    1. replaces panel-ux, Copilot N-panel: less space, less to think about (10 options), claude --resume b4a873cc-6c53-44c4-810e-996e9dfbb681
+    2. duplicates the <section class="option panel"> block once per design option,
+       replacing __OPTION_ID__ (A, B, C...), __OPTION_NAME__, __OPTION_SUMMARY__,
+       the mockup inside .preview, and the aspect <label> chips (4–8 per option,
+       each a short keyword describing a UI trait, e.g. "dense layout").
+    3. adds a matching <button class="tab" data-tab="__OPTION_ID__"> to .tabbar,
+       right before the fixed "Review" tab button.
+    4. THEMES ARE MANDATORY: the page has a light/dark toggle (top right) and every
+       mockup must render correctly in BOTH themes. Inside .preview, take colors from
+       the page vars (var(--card), var(--fg), var(--muted), var(--surface), var(--bg),
+       var(--accent), var(--border)) — never the Canvas keyword, never a hardcoded
+       bg without a matching explicit fg. A deliberately single-theme mockup (e.g. a
+       dark immersive hero) must hardcode BOTH its background and all text colors so
+       it is self-contained. Sanity-check contrast: no text may share its background's
+       color in either theme.
+    5. The page ENFORCES a11y: a built-in audit runs on load, on every theme toggle,
+       and on every language switch. It combines (a) a composited contrast checker
+       for all mockup text + placeholders (WCAG 4.5:1, 3:1 large/bold; text over a
+       gradient/image background needs data-bg="#rrggbb" on the element or an
+       ancestor or it is flagged unverifiable), (b) semantic checks (form controls
+       need an accessible name — placeholder alone does not count; <img> needs alt;
+       buttons/links need text or aria-label; anything styled clickable must be a
+       real interactive element or carry role + tabindex), and (c) axe-core — the
+       industry-standard rules engine, vendored in the plugin and served by the hub
+       at /vendor/axe.min.js — swept over every option panel (color-contrast rule
+       off; the data-bg-aware checker owns contrast). Failures show a fixed red
+       banner + window.__a11yIssues. It also enforces testability + input
+       standards: every interactive mockup element needs a stable data-testid
+       (the future e2e hooks), email/password inputs need type + autocomplete
+       (WCAG 1.3.5), and interactive targets must measure >= 24x24 CSS px
+       (WCAG 2.5.8). NEVER serve a page while the banner shows, in any theme or
+       language. ?theme=light|dark and ?lang=xx URL params exist for headless
+       gating.
+    6. i18n: when the task calls for multi-language, fill the I18N dict in the
+       script (en/pt/es and any language the spec names), mark every translatable
+       mockup text with data-i18n="key" (text-only elements) and translatable
+       attributes with data-i18n-placeholder / data-i18n-aria. A language toggle
+       appears next to the theme toggle automatically when 2+ languages are
+       defined, and the audit enforces coverage: hardcoded mockup text,
+       untranslated placeholders, and keys missing from any language all fail.
+  Options are single-panel tabs (toggle, not scroll) — only one option is on
+  screen at a time. "Review" is the last tab: it summarizes every pick across
+  options and holds the send/copy controls (no fixed bottom bar).
+  No external assets — everything inline.
+-->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI options — panel-ux</title>
+<style>
+  /* Theme system: explicit variables, NOT the Canvas keyword (Canvas follows the OS
+     scheme only and desyncs from the page's own toggle). Every color on this page —
+     including inside option mockups — must come from these vars or define an explicit
+     pair for both themes. Light is the default; dark applies via prefers-color-scheme
+     and either wins when the user hits the toggle (data-theme on <html>). */
+  :root { color-scheme: light dark; --accent:#4f6ef7; --accent-strong:#3b5bdb; --border:#8884;
+          --bg:#fdfdfe; --fg:#1b1e28; --card:#ffffff; --surface:#eef0f4; --muted:#5a5f6e; --link:#3947b8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161d; --fg:#e8eaf2; --card:#1d2029; --surface:#232733; --muted:#9aa0b0; --link:#a5b4ff; }
+  }
+  :root[data-theme="light"] { color-scheme: light;
+          --bg:#fdfdfe; --fg:#1b1e28; --card:#ffffff; --surface:#eef0f4; --muted:#5a5f6e; --link:#3947b8; }
+  :root[data-theme="dark"] { color-scheme: dark;
+          --bg:#14161d; --fg:#e8eaf2; --card:#1d2029; --surface:#232733; --muted:#9aa0b0; --link:#a5b4ff; }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 1.5rem 1.4rem 3rem;
+         background: var(--bg); color: var(--fg); }
+  .toggles { position: fixed; top: .75rem; right: .75rem; z-index: 100; display: flex; gap: .5rem; }
+  .seg { display: inline-flex; gap: .15rem; background: var(--card); border: 1px solid var(--border);
+         border-radius: 999px; padding: .18rem; box-shadow: 0 1px 4px #0002; }
+  .seg button { background: none; border: 0; border-radius: 999px; padding: .22rem .7rem; font: inherit;
+                font-size: .8rem; font-weight: 600; color: var(--muted); cursor: pointer; }
+  .seg button.on { background: var(--accent-strong); color: #fff; }
+  .seg.hidden { display: none; }
+  .panel.axe-sweep { display: block; position: absolute; left: -9999px; top: 0; width: 1100px; }
+  header h1 { margin: 0 0 .1rem; font-size: 1.05rem; }
+  header .sub { color: var(--muted); font-size: .8rem; }
+  .hint { color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: .3rem .7rem; margin: .6rem 0; font-size: .75rem; }
+  .hint code { background: #8883; padding: 0 .3em; border-radius: 4px; }
+
+  .tabbar { position: sticky; top: .75rem; z-index: 50; display: inline-flex; gap: .2rem; background: #8882; border: 1px solid var(--border); border-radius: 10px; padding: .25rem; margin: 1.25rem 0; }
+  .tab { background: none; border: 0; border-radius: 7px; padding: .5rem 1rem; font: inherit; font-size: .9rem; font-weight: 600; color: inherit; opacity: .6; cursor: pointer; }
+  .tab:hover { opacity: .85; }
+  .tab.active { background: var(--card); opacity: 1; box-shadow: 0 1px 3px #0003; }
+  .tab.done::after { content: ' \2713'; opacity: .7; }
+  .tab[data-tab="review"] { margin-left: .4rem; border-left: 1px solid var(--border); border-radius: 0 7px 7px 0; padding-left: 1.1rem; }
+
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .option { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .ghost { background: none; border: 1px solid var(--border); color: inherit; border-radius: 999px;
+           padding: .28rem .8rem; font: inherit; font-size: .8rem; cursor: pointer; }
+  .option.annotating .preview { cursor: crosshair; }
+  .option.annotating .preview *:hover { outline: 2px dashed var(--accent); outline-offset: 1px; }
+  .option .tgl-annot.on { border-color: var(--accent); color: var(--accent); }
+  .preview .noted { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+  .option > .head { display: flex; align-items: center; gap: .75rem; padding: .75rem 1rem; border-bottom: 1px solid var(--border); }
+  .option > .head h2 { margin: 0; font-size: 1.05rem; flex: 1; }
+  .option .fav { background: none; border: 1px solid var(--border); border-radius: 999px; padding: .3rem .9rem;
+                 font: inherit; font-size: .85rem; font-weight: 600; cursor: pointer; color: inherit; }
+  .option .fav.on { border-color: #e0a300; color: #e0a300; background: #e0a30014; }
+  .option .use { background: none; border: 1.5px solid var(--accent); color: var(--accent); border-radius: 999px;
+                 padding: .3rem .9rem; font: inherit; font-size: .85rem; font-weight: 600; cursor: pointer; }
+  .option .use:hover { background: #4f6ef71a; }
+  .preview { padding: 1rem; background: #8881; overflow-x: auto; }
+  .aspects { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem 1rem 1rem; }
+  .aspects label { border: 1px solid var(--border); border-radius: 999px; padding: .25rem .75rem; cursor: pointer; user-select: none; font-size: .85rem; }
+  .aspects input { vertical-align: -2px; margin-right: .35rem; }
+  .aspects label:has(input:checked) { background: var(--accent-strong); color: #fff; border-color: var(--accent-strong); }
+
+  #review-panel h2 { margin-top: 0; }
+  #summary { border: 1px solid var(--border); border-radius: 10px; padding: .9rem 1rem; margin-bottom: 1.25rem; }
+  #summary .empty { opacity: .7; }
+  #summary ul { margin: .3rem 0 .8rem; padding-left: 1.2rem; }
+  #summary h3 { margin: 0 0 .2rem; font-size: .95rem; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 4rem; border-radius: 8px; border: 1px solid var(--border); padding: .6rem; font: inherit; margin: .4rem 0 1rem; }
+  .actions { display: flex; gap: 1rem; align-items: center; }
+  button { background: var(--accent-strong); color: #fff; border: 0; border-radius: 8px; padding: .6rem 1.2rem; font: inherit; font-weight: 600; cursor: pointer; }
+  #out { display: none; white-space: pre-wrap; background: #8881; border: 1px dashed var(--border); border-radius: 8px; padding: .75rem; margin-top: 1rem; }
+  .score-wrap { position: relative; }
+  .score-wrap .score.good { border-color: #1a7f37; color: #1a7f37; }
+  .score-wrap .score.bad { border-color: #b3261e; color: #b3261e; }
+  .score-panel { display: none; position: absolute; top: calc(100% + .4rem); right: 0; z-index: 80; width: 270px;
+                 background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 10px;
+                 padding: .7rem .9rem; box-shadow: 0 6px 20px #0003; font-size: .82rem; text-align: left; }
+  .score-wrap:hover .score-panel, .score-wrap:focus-within .score-panel { display: block; }
+  .score-panel h4 { margin: 0 0 .4rem; font-size: .85rem; }
+  .score-panel .row { display: flex; justify-content: space-between; gap: .6rem; padding: .15rem 0; }
+  .score-panel .ok { color: #1a7f37; font-weight: 600; }
+  .score-panel .fail { color: #b3261e; font-weight: 600; }
+  .score-panel .note { color: var(--muted); margin-top: .4rem; font-size: .75rem; }
+  #a11y-report { position: fixed; inset: auto 0 0 0; z-index: 200; background: #b3261e; color: #fff;
+                 font: 13px/1.4 system-ui, sans-serif; }
+  #a11y-toggle { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 0;
+                 color: #fff; font: 600 13px/1.4 system-ui, sans-serif; padding: .45rem 1rem; cursor: pointer; }
+  #a11y-body { max-height: 40vh; overflow: auto; padding: 0 1rem .6rem; }
+  #a11y-report.collapsed #a11y-body { display: none; }
+  #a11y-body details { margin: .2rem 0; }
+  #a11y-body summary { cursor: pointer; font-weight: 600; }
+  #a11y-body ul { margin: .2rem 0 .4rem; padding-left: 1.2rem; }
+  #a11y-body li { list-style: none; }
+  #a11y-body li label { display: flex; gap: .45rem; align-items: baseline; cursor: pointer; font-weight: 400; }
+  .a11y-actions { display: flex; gap: .5rem; align-items: center; padding: .35rem 0 .1rem; }
+  .a11y-actions input { flex: 1; border: 1px solid #ffffff59; background: #ffffff1a; color: #fff; border-radius: 6px; padding: .3rem .55rem; font: inherit; font-size: 13px; }
+  .a11y-actions input::placeholder { color: #ffffffb3; }
+  .a11y-actions button { background: #fff; color: #7a1712; border: 0; border-radius: 6px; padding: .32rem .7rem; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+</style>
+
+<style>
+  /* Blender default dark theme, hardcoded: the mockups are single-theme on purpose
+     (Blender's UI does not follow this page's theme). Every text color is set. */
+  .bl-region { width: 330px; height: 1060px; overflow: hidden; background: #303030; color: #e6e6e6;
+               font: 13px/1.2 Inter, "DejaVu Sans", "Segoe UI", sans-serif; box-sizing: border-box;
+               padding: 6px 6px 0; text-align: left; flex: none; }
+  .bl-region * { box-sizing: border-box; }
+  .bl-region .ico { display: inline-block; width: 20px; text-align: center; flex: none; color: #e6e6e6; }
+  .bl-region .ico.r { margin-left: auto; }
+  .bl-panel { background: #3d3d3d; border-radius: 6px; margin: 0 0 6px; }
+  .bl-panel.sub { background: #383838; margin: 4px 0 0; border-radius: 5px; }
+  .bl-ph { display: flex; align-items: center; height: 30px; padding: 0 4px 0 0; gap: 2px; }
+  .bl-ph-t { flex: 1; display: flex; align-items: center; height: 30px; background: none; border: 0;
+             color: #e6e6e6; font: inherit; font-weight: 600; text-align: left; padding: 0 4px;
+             min-width: 0; overflow: hidden; white-space: nowrap; }
+  .bl-ph.sub .bl-ph-t { font-weight: 400; }
+  .ph-hint { margin-left: 8px; color: #b8b8b8; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+  .ph-status { color: #b8b8b8; margin-right: 6px; white-space: nowrap; }
+  .bl-pb { padding: 2px 8px 8px; }
+  .bl-panel.sub .bl-pb { padding: 2px 6px 6px; }
+  .bl-row { display: flex; align-items: center; gap: 2px; min-height: 30px; margin: 2px 0; }
+  .bl-row.tight { margin: 0; }
+  .bl-row .grow, .grow { flex: 1; min-width: 0; }
+  .bl-btn { height: 30px; min-width: 30px; padding: 0 8px; border: 1px solid #3a3a3a; border-radius: 4px;
+            background: #545454; color: #e6e6e6; font: inherit; display: inline-flex; align-items: center;
+            justify-content: center; gap: 2px; white-space: nowrap; overflow: hidden; }
+  .bl-btn.icon-only { width: 30px; padding: 0; }
+  .bl-btn.primary, .bl-btn.on { background: #4772b3; color: #ffffff; }
+  .bl-btn.primary .ico, .bl-btn.on .ico { color: #ffffff; }
+  .bl-btn.tall { height: 45px; font-size: 15px; font-weight: 600; }
+  .bl-dd { justify-content: flex-start; }
+  .bl-field { flex: 1; min-width: 0; height: 30px; background: #1d1d1d; color: #e6e6e6;
+              border: 1px solid #3a3a3a; border-radius: 4px; padding: 0 8px; font: inherit; color-scheme: dark; }
+  .bl-field::placeholder { color: #a8a8a8; }
+  span.bl-field { display: flex; align-items: center; color: #a8a8a8; }
+  .bl-cb { display: inline-block; width: 24px; height: 24px; background: #545454; border-radius: 4px; }
+  .bl-text { margin: 0; line-height: 29px; color: #e6e6e6; }
+  .bl-text.big { font-size: 15px; line-height: 32px; }
+  .bl-meta { margin: 0; line-height: 29px; color: #b8b8b8; white-space: nowrap; overflow: hidden;
+             text-overflow: ellipsis; }
+  .bl-you { margin: 0; line-height: 29px; color: #b8b8b8; }
+  .bl-strong { margin: 0; line-height: 29px; font-weight: 600; color: #e6e6e6; display: flex; align-items: center; }
+  .bl-title { margin: 0; font-size: 16px; font-weight: 700; line-height: 32px; color: #ffffff; }
+  .bl-box { background: #2b2b2b; border: 1px solid #252525; border-radius: 5px; padding: 4px 8px; margin: 4px 0; }
+  .bl-box.guide { border-color: #4772b3; }
+  .bl-box.focus { padding: 8px 10px; }
+  .msg { display: flex; gap: 4px; }
+  .msg .ico { line-height: 29px; }
+  .msg-body { flex: 1; min-width: 0; }
+  .bl-fold { display: flex; align-items: center; width: 100%; height: 30px; margin: 2px 0; background: #2b2b2b;
+             border: 1px solid #252525; border-radius: 4px; color: #e6e6e6; font: inherit; text-align: left;
+             padding: 0 6px 0 0; }
+  .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .dots { display: flex; align-items: center; gap: 6px; height: 24px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6a6a6a; }
+  .dot.done { background: #8fb3e8; } .dot.cur { background: #ffffff; }
+  .dots-t { color: #b8b8b8; margin-left: 6px; }
+  .steps { list-style: none; margin: 2px 0; padding: 0; }
+  .bl-step { display: flex; align-items: flex-start; gap: 4px; width: 100%; min-height: 30px; background: none;
+             border: 0; border-radius: 4px; color: #e6e6e6; font: inherit; text-align: left; padding: 0 4px 0 0;
+             line-height: 29px; }
+  .steps li.done .bl-step, .steps li.done .bl-step .ico { color: #b8b8b8; }
+  .steps li.cur .bl-step { background: #3a4a63; color: #ffffff; }
+  .steps li.cur .bl-step .ico { color: #ffffff; font-weight: 700; }
+  .bl-check { display: inline-flex; align-items: center; gap: 4px; color: #e6e6e6; margin-right: 6px;
+              min-height: 30px; }
+  .bl-check input { width: 24px; height: 24px; margin: 0; }
+  .seg .bl-btn { border-radius: 0; } .seg .bl-btn:first-child { border-radius: 4px 0 0 4px; }
+  .seg .bl-btn:last-child { border-radius: 0 4px 4px 0; }
+  /* the 100 % view: the same layout at 20 px rows, as Blender draws it at 1.0 */
+  .s100 { width: 220px; height: 1060px; overflow: hidden; flex: none; }
+  .s100 > .bl-region { zoom: 0.6667; height: 1590px; }
+  .frames { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .fcap { font-size: .78rem; color: var(--muted); margin: 0 0 4px; }
+  .fcol { display: flex; flex-direction: column; }
+  .notes { flex: 1; min-width: 220px; font-size: .88rem; color: var(--fg); }
+  .notes p { margin: 0 0 .6rem; }
+  .notes .k { color: var(--muted); }
+  .notes table { border-collapse: collapse; margin: .3rem 0 .8rem; }
+  .notes td, .notes th { border: 1px solid var(--border); padding: .15rem .5rem; text-align: left; }
+  .common { font-size: .85rem; border: 1px solid var(--border); border-radius: 8px; padding: .5rem .8rem; margin: .6rem 0; }
+  .common summary { cursor: pointer; font-weight: 600; }
+  body.shot { margin: 0; padding: 0; max-width: none; background: #303030; }
+  body.shot #a11y-report { display: none; }
+</style>
+<script type="application/json" id="design-meta">{"createdDate":"2026-12-06","designId":"panel-ux","finalizedOption":"Option 06","pickDate":"2026-12-06","round":1,"tags":["blender-panel","sidebar","chat","chat-composer","guide"]}</script>
+</head>
+<body>
+<div class="toggles">
+  <div id="lang-toggle" class="seg hidden" role="group" aria-label="Language"></div>
+  <div id="theme-toggle" class="seg" role="group" aria-label="Theme">
+    <button type="button" data-theme-opt="dark">Dark</button>
+    <button type="button" data-theme-opt="light">Light</button>
+  </div>
+</div>
+<header>
+  <h1>UI options — panel-ux: Copilot N-panel: less space, less to think about (10 options)</h1>
+  <div>Switch between options with the tabs below — <b>Use this one</b> on an option decides it right away. Or explore: mark a <b>Favorite</b>, tick the aspects you like in any option, use <b>Annotate</b> to pin a note to a specific element inside a mockup (click the element, type the note), then open the <b>Review</b> tab to see your picks and send them.</div>
+</header>
+
+<div class="hint">
+  <b>Iterative UI mode is ON</b> (the agent waits for your pick before committing to a UI, and keeps building everything else meanwhile).
+  Turn it off with <code>touch .claude/ITERATIVE_UI_OFF</code> in the repo — or just tell the agent "turn off iterative UI" / that you'll be AFK, and it will decide UIs itself.
+  <br>Way back to the agent: reopen the building session in a terminal: <code>claude --resume b4a873cc-6c53-44c4-810e-996e9dfbb681</code>.
+</div>
+
+
+<details class="common"><summary>Same in every option, and today's panel for comparison</summary>
+<ul>
+  <li>Plain text answers: no ** __ or backtick marks (V2).</li>
+  <li>No dollar value on a subscription (CLI) answer; meta and status lines go behind the gear or a Details switch (V7).</li>
+  <li>Status words a beginner reads: Ready, Thinking…, Starts on the next question (no "Dead") (V1).</li>
+  <li>The same moment in every mockup: demo v2 Q8 (d08.png): guide "Make a point" step 2 of 3, newest answer, the 11-line LLM answer before it.</li>
+  <li>Scale: 1 px here = 1 screen px. Sidebar width 220 px × 1.5; height 1060 px, the sidebar of the demo v2 window (2432 × 1368).</li>
+</ul>
+<div class="frames"><div class="fcol" data-frame="base"><p class="fcap">Today (main d609fe5), 150 %</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="b0-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button></div><div class="bl-pb"><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn bl-dd grow" data-testid="b0-session">Claude Code · haiku<span class="ico r" aria-hidden="true">▾</span></button><button type="button" class="bl-btn icon-only" data-testid="b0-new" title="New session" aria-label="New session"><span class="ico" aria-hidden="true">+</span></button><button type="button" class="bl-btn" data-testid="b0-clear"><span class="ico" aria-hidden="true">␡</span>Clear</button></div><p class="bl-meta" data-chrome="1">Ready · 7 turns · 1,899 / 6,000 tokens · compact at 70 % · TTFT last 7.85 s</p><div class="bl-box guide"><p class="bl-strong" data-chrome="1"><span class="ico" aria-hidden="true">ℹ</span>Step 2 of 3: Make a point</p><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn grow" data-testid="b0-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn grow" data-testid="b0-next"><span class="ico" aria-hidden="true">▶</span>Next</button><button type="button" class="bl-btn grow" data-testid="b0-stop"><span class="ico" aria-hidden="true">✕</span>Stop guide</button></div></div><div class="bl-box m-you"><div class="msg"><span class="ico" aria-hidden="true">☺</span><div class="msg-body"><p class="bl-text">How do I pick only the bottom corners?</p></div></div></div><div class="bl-box m-copilot"><div class="msg"><span class="ico" aria-hidden="true">✱</span><div class="msg-body"><p class="bl-text">Select part of the mesh: Press Alt+Z (X-ray) so the hidden back side is picked too, press B and drag a box around the bottom corners. Or click one and Shift+click to add more.</p><p class="bl-meta" data-chrome="1">router · 0.1 ms · $0</p></div></div></div><div class="bl-box m-you"><div class="msg"><span class="ico" aria-hidden="true">☺</span><div class="msg-body"><p class="bl-text">The middle ring is still selected too. How do I select only the bottom corners?</p></div></div></div><div class="bl-box m-copilot"><div class="msg"><span class="ico" aria-hidden="true">✱</span><div class="msg-body"><p class="bl-text">1. Hover the 3D Viewport and press **Alt+A** to deselect the middle ring.</p><p class="bl-text">2. Press **Alt+Z** to turn on X-ray, so the back corners can be selected too.</p><p class="bl-text">3. Make sure you&#x27;re in vertex select mode (the 1 key on the keyboard, not the numpad).</p><p class="bl-text">4. Press **B** to start box select, then drag a box around the four bottom corners and release.</p><p class="bl-text">5. Check that exactly four corners are highlighted. If the ring is still selected, press **Alt+A** and try again.</p><p class="bl-text">6. Turn X-ray off with **Alt+Z** when you&#x27;re done.</p><p class="bl-text">Alternative: click one bottom corner, then hold Shift and click the other three.</p><p class="bl-meta" data-chrome="1">LLM haiku · 9.65 s · $0.0012 · 1899 in / 1973 out</p></div></div></div><div class="bl-box m-you"><div class="msg"><span class="ico" aria-hidden="true">☺</span><div class="msg-body"><p class="bl-text">How do I make it pointy at the bottom?</p></div></div></div><div class="bl-box m-copilot"><div class="msg"><span class="ico" aria-hidden="true">✱</span><div class="msg-body"><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p><p class="bl-meta" data-chrome="1">router · 0.1 ms · $0</p></div></div></div><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="b0-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn" data-testid="b0-send"><span class="ico" aria-hidden="true">▶</span>Send</button><button type="button" class="bl-btn" data-testid="b0-listen"><span class="ico" aria-hidden="true">●</span>Listen</button><button type="button" class="bl-btn icon-only" data-testid="b0-speak" title="Speak answers" aria-label="Speak answers"><span class="ico" aria-hidden="true">♪</span></button></div><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn icon-only" data-testid="b0-settings" title="Settings" aria-label="Settings"><span class="ico" aria-hidden="true">⚙</span></button><button type="button" class="bl-btn grow" data-testid="b0-newchat"><span class="ico" aria-hidden="true">⎘</span>New chat</button><button type="button" class="bl-btn grow" data-testid="b0-askhere"><span class="ico" aria-hidden="true">?</span>Ask here</button><button type="button" class="bl-btn icon-only" data-testid="b0-clearhl" title="Clear highlight" aria-label="Clear highlight"><span class="ico" aria-hidden="true">✕</span></button></div><p class="bl-meta" data-chrome="1">Memory: 7 turns · 1899/6000 tokens</p><p class="bl-meta" data-chrome="1">Session: Anthropic (Claude) 1 answer, $0.0000, 7892 ms each</p></div></section></div></div></div>
+</details>
+<div class="tabbar" role="tablist">
+<!-- BEGIN TAB BUTTONS -->
+<button class="tab" type="button" data-tab="01">01 · Ask bar on top</button>
+<button class="tab" type="button" data-tab="02">02 · One answer card</button>
+<button class="tab" type="button" data-tab="03">03 · Blender sub-panels</button>
+<button class="tab" type="button" data-tab="04">04 · Guide takes over</button>
+<button class="tab" type="button" data-tab="05">05 · Line budget chat</button>
+<button class="tab" type="button" data-tab="06">06 · Icon toolbar</button>
+<button class="tab" type="button" data-tab="07">07 · Steps checklist</button>
+<button class="tab" type="button" data-tab="08">08 · Ask bar + viewport card</button>
+<button class="tab" type="button" data-tab="09">09 · Tabs: Ask, Guide, History</button>
+<button class="tab" type="button" data-tab="10">10 · Simple view with Details switch</button>
+<!-- END TAB BUTTONS -->
+<button class="tab" type="button" data-tab="review">Review</button>
+</div>
+
+<div class="panels">
+<section class="option panel" data-option="01" data-name="Ask bar on top" data-tab="01">
+  <div class="head">
+    <h2>Option 01 — Ask bar on top</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o01"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o1-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><span class="ph-status">Ready</span><button type="button" class="bl-btn icon-only" data-testid="o1-more" title="Settings, session and provider (popover)" aria-label="Settings, session and provider (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o1-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o1-send" title="Send" aria-label="Send"><span class="ico" aria-hidden="true">▶</span></button><button type="button" class="bl-btn icon-only" data-testid="o1-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div><div class="bl-box guide"><p class="bl-strong" data-chrome="1"><span class="ico" aria-hidden="true">ℹ</span>Step 2 of 3: Make a point</p><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn" data-testid="o1-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn primary grow" data-testid="o1-next"><span class="ico" aria-hidden="true">▶</span>Next</button><button type="button" class="bl-btn icon-only" data-testid="o1-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div></div><div class="bl-box latest"><p class="bl-you" data-chrome="1">You: How do I make it pointy at the bottom?</p><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p></div><button type="button" class="bl-fold" data-testid="o1-h1" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">The middle ring is still selected too…</span></button><button type="button" class="bl-fold" data-testid="o1-h2" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">How do I pick only the bottom corners?</span></button></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o01"></div></div>
+      <div class="notes"><p>The input row is the first row, so long answers can never push it away. Only the newest answer is open; older questions fold to one line each. Status is one word in the panel header; session, provider and settings sit behind one gear popover.</p><p><b>Pro:</b> input always reachable; chat apps put it last, here it is first</p><p><b>Con:</b> the newest answer moves down when a guide runs; reading order is top input, then answer</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>7</td></tr><tr><td>controls shown</td><td>15</td><td>10</td></tr><tr><td>content height</td><td>1498 px</td><td>498 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="input first">input first</label><label><input type="checkbox" value="fold older answers">fold older answers</label><label><input type="checkbox" value="gear popover">gear popover</label><label><input type="checkbox" value="one-word status">one-word status</label><label><input type="checkbox" value="chat feel">chat feel</label></div>
+</section>
+<section class="option panel" data-option="02" data-name="One answer card" data-tab="02">
+  <div class="head">
+    <h2>Option 02 — One answer card</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o02"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o2-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><button type="button" class="bl-btn icon-only" data-testid="o2-more" title="Settings and session (popover)" aria-label="Settings and session (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-box guide"><p class="bl-strong" data-chrome="1"><span class="ico" aria-hidden="true">ℹ</span>Step 2 of 3: Make a point</p><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn" data-testid="o2-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn primary grow" data-testid="o2-next"><span class="ico" aria-hidden="true">▶</span>Next</button><button type="button" class="bl-btn icon-only" data-testid="o2-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div></div><div class="bl-box latest"><p class="bl-you" data-chrome="1">You asked: How do I make it pointy at the bottom?</p><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p></div><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o2-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn" data-testid="o2-send"><span class="ico" aria-hidden="true">▶</span>Send</button><button type="button" class="bl-btn icon-only" data-testid="o2-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div></div></section><section class="bl-panel sub"><div class="bl-ph sub" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o2-hist" aria-expanded="false"><span class="ico" aria-hidden="true">▸</span>History (5)</button></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o02"></div></div>
+      <div class="notes"><p>The panel shows one thing: the guide step, or the newest answer, never a chat log. The input row follows it at once. Older questions live in a History sub-panel that is closed by default.</p><p><b>Pro:</b> the shortest panel that still shows the full answer; nothing to scroll</p><p><b>Con:</b> the learner cannot glance back at the previous answer without opening History</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>6</td></tr><tr><td>controls shown</td><td>15</td><td>9</td></tr><tr><td>content height</td><td>1498 px</td><td>470 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="single card">single card</label><label><input type="checkbox" value="history sub-panel">history sub-panel</label><label><input type="checkbox" value="input after answer">input after answer</label><label><input type="checkbox" value="gear popover">gear popover</label><label><input type="checkbox" value="minimal">minimal</label></div>
+</section>
+<section class="option panel" data-option="03" data-name="Blender sub-panels" data-tab="03">
+  <div class="head">
+    <h2>Option 03 — Blender sub-panels</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o03"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o3-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><button type="button" class="bl-btn icon-only on" data-testid="o3-speak" title="Speak answers (on)" aria-label="Speak answers (on)"><span class="ico" aria-hidden="true">♪</span></button><button type="button" class="bl-btn icon-only" data-testid="o3-more" title="Settings (popover)" aria-label="Settings (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o3-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o3-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div><section class="bl-panel sub"><div class="bl-ph sub" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o3-guide" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Guide<span class="ph-hint">Make a point · 2 of 3</span></button></div><div class="bl-pb"><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn" data-testid="o3-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn primary grow" data-testid="o3-next"><span class="ico" aria-hidden="true">▶</span>Next</button><button type="button" class="bl-btn icon-only" data-testid="o3-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div></div></section><section class="bl-panel sub"><div class="bl-ph sub" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o3-ans" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Answer</button></div><div class="bl-pb"><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p></div></section><section class="bl-panel sub"><div class="bl-ph sub" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o3-hist" aria-expanded="false"><span class="ico" aria-hidden="true">▸</span>History<span class="ph-hint">5</span></button></div></section><section class="bl-panel sub"><div class="bl-ph sub" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o3-sess" aria-expanded="false"><span class="ico" aria-hidden="true">▸</span>Session<span class="ph-hint">Claude Code · Ready</span></button></div></section></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o03"></div></div>
+      <div class="notes"><p>Built from Blender&#x27;s own parts: a main Copilot panel with the input, then sub-panels Guide, Answer, History and Session with collapsible headers. History and Session start closed (DEFAULT_CLOSED). Speak and Settings are header buttons (draw_header).</p><p><b>Pro:</b> looks and acts like every built-in Blender panel; the learner can collapse, reorder, Ctrl+click</p><p><b>Con:</b> 5 headers use 5 rows; more chrome than a flat layout at the same state</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>7</td></tr><tr><td>controls shown</td><td>15</td><td>12</td></tr><tr><td>content height</td><td>1498 px</td><td>467 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="native sub-panels">native sub-panels</label><label><input type="checkbox" value="collapsed by default">collapsed by default</label><label><input type="checkbox" value="header buttons">header buttons</label><label><input type="checkbox" value="reorderable">reorderable</label><label><input type="checkbox" value="Blender conventions">Blender conventions</label></div>
+</section>
+<section class="option panel" data-option="04" data-name="Guide takes over" data-tab="04">
+  <div class="head">
+    <h2>Option 04 — Guide takes over</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o04"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o4-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><button type="button" class="bl-btn icon-only" data-testid="o4-more" title="Settings and session (popover)" aria-label="Settings and session (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-box guide focus"><p class="bl-title" data-chrome="1">Make a point</p><div class="dots" data-chrome="1" aria-label="Step 2 of 3" role="img"><span class="dot done"></span><span class="dot cur"></span><span class="dot"></span><span class="dots-t">Step 2 of 3</span></div><p class="bl-text big">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn primary grow tall" data-testid="o4-next"><span class="ico" aria-hidden="true">▶</span>Next step</button></div><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn grow" data-testid="o4-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn grow" data-testid="o4-stop"><span class="ico" aria-hidden="true">✕</span>Stop guide</button></div></div><button type="button" class="bl-fold" data-testid="o4-last" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">Last answer: Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</span></button><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o4-q" aria-label="Question" placeholder="Ask something else" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o4-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o04"></div></div>
+      <div class="notes"><p>One primary action per state. While a guide runs, the step is the whole panel: large text, step dots and one big Next button. The last answer folds to one line, and the input row stays at the bottom for a new question.</p><p><b>Pro:</b> the beginner sees exactly one thing to do; the biggest target is the right one</p><p><b>Con:</b> two layouts to learn (guide state and chat state); a long answer outside a guide still needs the line budget</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>7</td></tr><tr><td>controls shown</td><td>15</td><td>8</td></tr><tr><td>content height</td><td>1498 px</td><td>369 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="one primary action">one primary action</label><label><input type="checkbox" value="big Next button">big Next button</label><label><input type="checkbox" value="step dots">step dots</label><label><input type="checkbox" value="state-based layout">state-based layout</label><label><input type="checkbox" value="large step text">large step text</label></div>
+</section>
+<section class="option panel" data-option="05" data-name="Line budget chat" data-tab="05">
+  <div class="head">
+    <h2>Option 05 — Line budget chat</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o05"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o5-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><span class="ph-status">Claude Code · Ready</span><button type="button" class="bl-btn icon-only" data-testid="o5-more" title="Settings (popover)" aria-label="Settings (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><button type="button" class="bl-fold" data-testid="o5-h1" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">You: How do I pick only the bottom corners?</span></button><button type="button" class="bl-fold" data-testid="o5-h2" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">Copilot: Select part of the mesh: Press Alt+Z (X-ray) so the hidden back side is picked too, press B and drag a box around the bottom corners. Or click one and Shift+click to add more.</span></button><button type="button" class="bl-fold" data-testid="o5-h3" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">You: The middle ring is still selected too. How do I select only the bottom corners?</span></button><button type="button" class="bl-fold" data-testid="o5-h4" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">Copilot: 1. Hover the 3D Viewport and press Alt+A to deselect the middle ring.</span></button><div class="bl-box m-you"><div class="msg"><span class="ico" aria-hidden="true">☺</span><div class="msg-body"><p class="bl-text">How do I make it pointy at the bottom?</p></div></div></div><div class="bl-box m-copilot"><div class="msg"><span class="ico" aria-hidden="true">✱</span><div class="msg-body"><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p></div></div></div><div class="bl-box guide"><div class="bl-row tight" data-chrome="1"><span class="bl-strong grow">2/3 Make a point</span><button type="button" class="bl-btn icon-only" data-testid="o5-back" title="Back" aria-label="Back"><span class="ico" aria-hidden="true">◀</span></button><button type="button" class="bl-btn primary icon-only" data-testid="o5-next" title="Next step" aria-label="Next step"><span class="ico" aria-hidden="true">▶</span></button><button type="button" class="bl-btn icon-only" data-testid="o5-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p></div><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o5-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn" data-testid="o5-send"><span class="ico" aria-hidden="true">▶</span>Send</button><button type="button" class="bl-btn icon-only" data-testid="o5-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o05"></div></div>
+      <div class="notes"><p>Keeps today&#x27;s chat, top to bottom, with the input at the bottom. A line budget replaces &#x27;last 6 messages&#x27;: older messages show as one line each, the newest question and answer in full, so the input row always fits. The guide is a compact strip above the input.</p><p><b>Pro:</b> the smallest change from today; the conversation stays in order</p><p><b>Con:</b> older lines are cut text, harder to scan than question titles; still many rows</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>7</td></tr><tr><td>controls shown</td><td>15</td><td>12</td></tr><tr><td>content height</td><td>1498 px</td><td>514 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="chat order">chat order</label><label><input type="checkbox" value="line budget">line budget</label><label><input type="checkbox" value="one-line history">one-line history</label><label><input type="checkbox" value="input at bottom">input at bottom</label><label><input type="checkbox" value="compact guide strip">compact guide strip</label></div>
+</section>
+<section class="option panel" data-option="06" data-name="Icon toolbar" data-tab="06">
+  <div class="head">
+    <h2>Option 06 — Icon toolbar</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o06"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o6-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button></div><div class="bl-pb"><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn icon-only" data-testid="o6-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button><button type="button" class="bl-btn icon-only on" data-testid="o6-speak" title="Speak answers" aria-label="Speak answers"><span class="ico" aria-hidden="true">♪</span></button><button type="button" class="bl-btn icon-only" data-testid="o6-askhere" title="Ask here: explain the button under the mouse" aria-label="Ask here: explain the button under the mouse"><span class="ico" aria-hidden="true">?</span></button><button type="button" class="bl-btn icon-only" data-testid="o6-clearhl" title="Clear highlight" aria-label="Clear highlight"><span class="ico" aria-hidden="true">✕</span></button><span class="grow"></span><button type="button" class="bl-btn icon-only" data-testid="o6-newchat" title="New chat" aria-label="New chat"><span class="ico" aria-hidden="true">+</span></button><button type="button" class="bl-btn icon-only" data-testid="o6-more" title="Settings (popover)" aria-label="Settings (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o6-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o6-send" title="Send" aria-label="Send"><span class="ico" aria-hidden="true">▶</span></button></div><div class="bl-box guide"><div class="bl-row tight" data-chrome="1"><span class="bl-strong grow">2/3 Make a point</span><button type="button" class="bl-btn icon-only" data-testid="o6-back" title="Back" aria-label="Back"><span class="ico" aria-hidden="true">◀</span></button><button type="button" class="bl-btn primary icon-only" data-testid="o6-next" title="Next step" aria-label="Next step"><span class="ico" aria-hidden="true">▶</span></button><button type="button" class="bl-btn icon-only" data-testid="o6-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p></div><div class="bl-box latest"><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p></div></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o06"></div></div>
+      <div class="notes"><p>All actions are icon-only buttons in one top row, with tooltips (Listen, Speak, Ask here, Clear highlight, New chat, Settings). The input row is full width under it. Guide controls are icons too.</p><p><b>Pro:</b> the densest layout; every action stays one click away</p><p><b>Con:</b> a beginner must hover to learn what each icon does; 6 icons is a lot to scan</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>4</td></tr><tr><td>controls shown</td><td>15</td><td>12</td></tr><tr><td>content height</td><td>1498 px</td><td>375 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="icon-only buttons">icon-only buttons</label><label><input type="checkbox" value="tooltips">tooltips</label><label><input type="checkbox" value="dense toolbar">dense toolbar</label><label><input type="checkbox" value="all actions visible">all actions visible</label><label><input type="checkbox" value="full-width input">full-width input</label></div>
+</section>
+<section class="option panel" data-option="07" data-name="Steps checklist" data-tab="07">
+  <div class="head">
+    <h2>Option 07 — Steps checklist</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o07"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o7-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><button type="button" class="bl-btn icon-only" data-testid="o7-more" title="Settings and session (popover)" aria-label="Settings and session (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o7-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o7-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div><div class="bl-box guide"><p class="bl-strong" data-chrome="1">Make a point · step 2 of 3</p><ol class="steps"><li class="done"><button type="button" class="bl-step" data-testid="o7-s1" aria-label="Step 1 done: Press Tab for Edit Mode"><span class="ico" aria-hidden="true">✓</span><span class="ell">Press Tab for Edit Mode</span></button></li><li class="cur"><button type="button" class="bl-step" data-testid="o7-s2" aria-current="step"><span class="ico" aria-hidden="true">2</span><span>Press Alt+A, then 3 for face select, click the bottom face.</span></button></li><li><button type="button" class="bl-step" data-testid="o7-s3"><span class="ico" aria-hidden="true">3</span><span class="ell">Press M and pick At Center</span></button></li></ol><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn primary grow" data-testid="o7-next"><span class="ico" aria-hidden="true">▶</span>Done, next step</button></div></div><button type="button" class="bl-fold" data-testid="o7-h1" aria-expanded="false" data-chrome="1"><span class="ico" aria-hidden="true">▸</span><span class="ell">Earlier: select only the bottom corners (6 steps)</span></button></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o07"></div></div>
+      <div class="notes"><p>Answers and guides become one numbered step list: done steps tick and shrink to one line, the current step is open and marked, later steps show their first words. One primary button: &#x27;Done, next step&#x27;. Input on top.</p><p><b>Pro:</b> the learner always knows where they are in the task; long answers shrink as steps get done</p><p><b>Con:</b> needs answers that split into steps (the router has them; LLM answers need a numbered format)</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>5</td></tr><tr><td>controls shown</td><td>15</td><td>9</td></tr><tr><td>content height</td><td>1498 px</td><td>311 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="step list">step list</label><label><input type="checkbox" value="progress ticks">progress ticks</label><label><input type="checkbox" value="current step open">current step open</label><label><input type="checkbox" value="input first">input first</label><label><input type="checkbox" value="one primary button">one primary button</label></div>
+</section>
+<section class="option panel" data-option="08" data-name="Ask bar + viewport card" data-tab="08">
+  <div class="head">
+    <h2>Option 08 — Ask bar + viewport card</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o08"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o8-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><button type="button" class="bl-btn icon-only" data-testid="o8-more" title="Settings, session, history (popover)" aria-label="Settings, session, history (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o8-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o8-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div><div class="bl-box guide"><p class="bl-strong" data-chrome="1">Step 2 of 3 · Make a point</p><p class="bl-text">Alt+A, then 3, click the bottom face.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn grow" data-testid="o8-all" title="The full answer in a popover"><span class="ico" aria-hidden="true">☰</span>Read all</button><button type="button" class="bl-btn primary grow" data-testid="o8-next"><span class="ico" aria-hidden="true">▶</span>Next</button></div></div><p class="bl-meta" data-chrome="1">The steps also show in the viewport, next to the highlight.</p></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o08"></div></div>
+      <div class="notes"><p>The sidebar keeps only the input, the current step in a few words and Next. The full steps show in the viewport next to the highlight (the overlay that draws the key label today) and in a &#x27;Read all&#x27; popover.</p><p><b>Pro:</b> the smallest sidebar footprint; the eyes stay on the model</p><p><b>Con:</b> most new drawing work (viewport overlay text); text over the model can cover what the learner looks at</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>5</td></tr><tr><td>controls shown</td><td>15</td><td>6</td></tr><tr><td>content height</td><td>1498 px</td><td>217 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="minimal sidebar">minimal sidebar</label><label><input type="checkbox" value="viewport overlay">viewport overlay</label><label><input type="checkbox" value="read-all popover">read-all popover</label><label><input type="checkbox" value="short step text">short step text</label><label><input type="checkbox" value="eyes on model">eyes on model</label></div>
+</section>
+<section class="option panel" data-option="09" data-name="Tabs: Ask, Guide, History" data-tab="09">
+  <div class="head">
+    <h2>Option 09 — Tabs: Ask, Guide, History</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o09"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o9-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><button type="button" class="bl-btn icon-only" data-testid="o9-more" title="Settings (popover)" aria-label="Settings (popover)"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-row seg" role="tablist" data-chrome="1"><button type="button" class="bl-btn grow" role="tab" aria-selected="false" data-testid="o9-tab-ask">Ask</button><button type="button" class="bl-btn grow primary" role="tab" aria-selected="true" data-testid="o9-tab-guide">Guide</button><button type="button" class="bl-btn grow" role="tab" aria-selected="false" data-testid="o9-tab-hist">History</button></div><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o9-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn icon-only" data-testid="o9-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div><div class="bl-box guide"><p class="bl-strong" data-chrome="1">Step 2 of 3: Make a point</p><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn" data-testid="o9-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn primary grow" data-testid="o9-next"><span class="ico" aria-hidden="true">▶</span>Next</button><button type="button" class="bl-btn icon-only" data-testid="o9-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div></div></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o09"></div></div>
+      <div class="notes"><p>A tab row (like an expanded enum) shows one view at a time. A guide opens the Guide tab by itself; Ask shows the newest answer; History lists older questions. The input row stays under the tabs in every view.</p><p><b>Pro:</b> each view is short and has one job; history is one click away</p><p><b>Con:</b> tabs hide state: the learner may not notice a new answer in another tab</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>5</td></tr><tr><td>controls shown</td><td>15</td><td>10</td></tr><tr><td>content height</td><td>1498 px</td><td>286 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="tab row">tab row</label><label><input type="checkbox" value="one view at a time">one view at a time</label><label><input type="checkbox" value="input under tabs">input under tabs</label><label><input type="checkbox" value="auto-switch to guide">auto-switch to guide</label><label><input type="checkbox" value="history tab">history tab</label></div>
+</section>
+<section class="option panel" data-option="10" data-name="Simple view with Details switch" data-tab="10">
+  <div class="head">
+    <h2>Option 10 — Simple view with Details switch</h2>
+    <button class="ghost tgl-annot" type="button">Annotate</button>
+    <span class="score-wrap"><button class="ghost score" type="button" aria-haspopup="true">Score</button>
+      <div class="score-panel" role="status"></div></span>
+    <button class="fav" type="button">☆ Favorite</button>
+    <button class="use" type="button">Use this one</button>
+  </div>
+  <div class="preview">
+    <div class="frames">
+      <div class="fcol" data-frame="o10"><p class="fcap">150 % UI scale, default width (330 × 1060 px)</p><div class="bl-region" data-bg="#303030"><section class="bl-panel"><div class="bl-ph" data-chrome="1"><button type="button" class="bl-ph-t" data-testid="o10-panel" aria-expanded="true"><span class="ico" aria-hidden="true">▾</span>Copilot</button><label class="bl-check" data-chrome="1"><input type="checkbox" data-testid="o10-details" aria-label="Show details">Details</label><button type="button" class="bl-btn icon-only" data-testid="o10-more" title="Settings" aria-label="Settings"><span class="ico" aria-hidden="true">⚙</span></button></div><div class="bl-pb"><div class="bl-box guide"><p class="bl-strong" data-chrome="1"><span class="ico" aria-hidden="true">ℹ</span>Step 2 of 3: Make a point</p><p class="bl-text">Press Alt+A to select nothing, press 3 for face select, then click the face that becomes the point.</p><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn" data-testid="o10-back"><span class="ico" aria-hidden="true">◀</span>Back</button><button type="button" class="bl-btn primary grow" data-testid="o10-next"><span class="ico" aria-hidden="true">▶</span>Next</button><button type="button" class="bl-btn icon-only" data-testid="o10-stop" title="Stop guide" aria-label="Stop guide"><span class="ico" aria-hidden="true">✕</span></button></div></div><div class="bl-box m-you"><div class="msg"><span class="ico" aria-hidden="true">☺</span><div class="msg-body"><p class="bl-text">The middle ring is still selected too. How do I select only the bottom corners?</p></div></div></div><div class="bl-box m-copilot"><div class="msg"><span class="ico" aria-hidden="true">✱</span><div class="msg-body"><p class="bl-text">1. Hover the 3D Viewport and press Alt+A to deselect the middle ring.</p><p class="bl-text">2. Press Alt+Z to turn on X-ray, so the back corners can be selected too.</p><p class="bl-text">3. Make sure you&#x27;re in vertex select mode (the 1 key on the keyboard, not the numpad).</p><p class="bl-text">4. Press B to start box select, then drag a box around the four bottom corners and release.</p><p class="bl-text">5. Check that exactly four corners are highlighted. If the ring is still selected, press Alt+A and try again.</p><p class="bl-text">6. Turn X-ray off with Alt+Z when you&#x27;re done.</p><p class="bl-text">Alternative: click one bottom corner, then hold Shift and click the other three.</p></div></div></div><div class="bl-box m-you"><div class="msg"><span class="ico" aria-hidden="true">☺</span><div class="msg-body"><p class="bl-text">How do I make it pointy at the bottom?</p></div></div></div><div class="bl-box m-copilot"><div class="msg"><span class="ico" aria-hidden="true">✱</span><div class="msg-body"><p class="bl-text">Make a point: Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the bottom face. Press M and pick At Center: the face becomes one point.</p></div></div></div><div class="bl-row" data-chrome="1"><input class="bl-field" type="text" data-testid="o10-q" aria-label="Question" placeholder="Ask a question" data-input="1"><button type="button" class="bl-btn" data-testid="o10-send"><span class="ico" aria-hidden="true">▶</span>Send</button><button type="button" class="bl-btn icon-only" data-testid="o10-listen" title="Listen: ask by voice" aria-label="Listen: ask by voice"><span class="ico" aria-hidden="true">●</span></button></div><div class="bl-row" data-chrome="1"><button type="button" class="bl-btn grow" data-testid="o10-newchat"><span class="ico" aria-hidden="true">+</span>New chat</button></div></div></section></div></div>
+      <div class="fcol"><p class="fcap">100 % (220 px)</p><div class="s100" data-src="o10"></div></div>
+      <div class="notes"><p>Today&#x27;s layout, cleaned: a header &#x27;Details&#x27; checkbox (off by default) hides the session row, the status, meta, memory and cost lines and the bottom tool row. Messages are plain text. The last 4 messages show; New chat is the one extra button.</p><p><b>Pro:</b> the least to relearn for current users; details come back with one tick</p><p><b>Con:</b> long answers still push the input down; no fix for V6 by itself</p><table><tr><th>at d08, 150 %</th><th>today</th><th>this option</th></tr><tr><td>chrome rows (not answer text)</td><td>12</td><td>6</td></tr><tr><td>controls shown</td><td>15</td><td>10</td></tr><tr><td>content height</td><td>1498 px</td><td>1088 px</td></tr><tr><td>input row in view (1060 px)</td><td>no</td><td>yes</td></tr></table></div>
+    </div>
+  </div>
+  <div class="aspects"><label><input type="checkbox" value="same layout">same layout</label><label><input type="checkbox" value="details toggle">details toggle</label><label><input type="checkbox" value="plain text">plain text</label><label><input type="checkbox" value="fewer lines">fewer lines</label><label><input type="checkbox" value="input at bottom">input at bottom</label></div>
+</section>
+
+
+<section class="panel" data-tab="review" id="review-panel">
+  <h2>Review your selection</h2>
+  <div id="summary"></div>
+  <label for="notes"><b>Notes for the agent</b> (optional)</label>
+  <textarea id="notes" placeholder="e.g. option B, but with option A's color palette; avoid modals"></textarea>
+  <div class="actions">
+    <button id="send">Send selection</button>
+    <button id="copy" class="ghost">Copy instead</button>
+    <span id="status"></span>
+  </div>
+  <pre id="out"></pre>
+</section>
+</div>
+
+
+<script>
+// 100 % views: inert copies of each 150 % mockup (no controls: they are pictures).
+document.querySelectorAll('.s100[data-src]').forEach(slot => {
+  const src = document.querySelector('[data-frame="' + slot.dataset.src + '"] .bl-region');
+  if (!src) return;
+  const c = src.cloneNode(true);
+  c.querySelectorAll('input').forEach(el => {
+    const s = document.createElement('span');
+    s.className = el.type === 'checkbox' ? 'bl-cb' : el.className;
+    if (el.className === 'bl-field') s.textContent = el.placeholder;
+    el.replaceWith(s);
+  });
+  c.querySelectorAll('button, label').forEach(el => {
+    const s = document.createElement('span');
+    s.className = el.className; s.innerHTML = el.tagName === 'INPUT' ? '' : el.innerHTML;
+    if (el.tagName === 'INPUT') s.textContent = '';
+    el.replaceWith(s);
+  });
+  c.querySelectorAll('[role],[aria-label],[aria-current],[aria-selected],[aria-expanded]').forEach(el => {
+    ['role', 'aria-label', 'aria-current', 'aria-selected', 'aria-expanded'].forEach(a => el.removeAttribute(a));
+  });
+  c.setAttribute('aria-hidden', 'true');
+  slot.appendChild(c);
+});
+</script>
+<script>
+// theme toggle: segmented Dark | Light, always visible top right; choice persists
+const themeSeg = document.getElementById('theme-toggle');
+function currentTheme() {
+  return document.documentElement.dataset.theme
+      || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+}
+function applyTheme(t, persist) {
+  document.documentElement.dataset.theme = t;
+  themeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.themeOpt === t));
+  if (persist) { try { localStorage.setItem('ui-options-theme', t); } catch {} }
+  setTimeout(auditA11y, 60);
+}
+themeSeg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.themeOpt, true)));
+const _qp = new URLSearchParams(location.search);
+try { const saved = _qp.get('theme') || localStorage.getItem('ui-options-theme'); if (saved) applyTheme(saved, false); } catch {}
+themeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.themeOpt === currentTheme()));
+
+// i18n: when the task calls for multi-language (i18n), fill I18N with one
+// entry per language code (en/pt/es/...), mark every translatable mockup text
+// with data-i18n="key" (text-only elements — setLang replaces textContent),
+// and use data-i18n-placeholder / data-i18n-aria for those attributes. The
+// language toggle appears automatically next to the theme toggle when 2+
+// languages are defined; leave the dict empty for single-language tasks.
+// The audit then enforces full coverage: no hardcoded mockup text, no
+// untranslated placeholder, no key missing from any language.
+const I18N = {};
+const LANGS = Object.keys(I18N);
+const langSeg = document.getElementById('lang-toggle');
+function setLang(l, persist) {
+  if (!I18N[l]) return;
+  document.documentElement.lang = l;
+  document.querySelectorAll('[data-i18n]').forEach(el => { const v = I18N[l][el.dataset.i18n]; if (v != null) el.textContent = v; });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => { const v = I18N[l][el.dataset.i18nPlaceholder]; if (v != null) el.setAttribute('placeholder', v); });
+  document.querySelectorAll('[data-i18n-aria]').forEach(el => { const v = I18N[l][el.dataset.i18nAria]; if (v != null) el.setAttribute('aria-label', v); });
+  langSeg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.lang === l));
+  if (persist) { try { localStorage.setItem('ui-options-lang', l); } catch {} setTimeout(auditA11y, 60); }
+}
+if (LANGS.length > 1) {
+  langSeg.classList.remove('hidden');
+  for (const l of LANGS) { const b = document.createElement('button'); b.type = 'button'; b.dataset.lang = l;
+    b.textContent = l.toUpperCase(); b.addEventListener('click', () => setLang(l, true)); langSeg.appendChild(b); }
+  let savedL = null; try { savedL = localStorage.getItem('ui-options-lang'); } catch {}
+  const want = _qp.get('lang') || savedL || (navigator.language || 'en').slice(0, 2);
+  setLang(I18N[want] ? want : LANGS[0], false);
+}
+
+// ---- automated a11y + contrast audit --------------------------------------
+// Lints every mockup inside .preview on load and on every theme toggle:
+//  • contrast: all text + input placeholders vs the composited effective
+//    background (WCAG 4.5:1, or 3:1 for large/bold text). Gradient/image
+//    backgrounds are unverifiable per-pixel — declare data-bg="#rrggbb"
+//    (approximate base color) on the element or an ancestor.
+//  • semantics: form controls need an accessible name (a real <label>,
+//    aria-label/aria-labelledby, or title — placeholder alone does not
+//    count); <img> needs alt; buttons/links need text or aria-label; anything
+//    styled clickable (cursor:pointer) must be a real interactive element or
+//    carry role + tabindex.
+// Failures show a fixed red banner and land in window.__a11yIssues. A page
+// whose banner shows (in either theme) must NOT be served to the human.
+const _probe = document.createElement('div'); _probe.style.display = 'none'; document.body.appendChild(_probe);
+function parseColor(str) {
+  if (!str) return null;
+  _probe.style.color = 'rgb(0,0,0)'; _probe.style.color = str;
+  const m = getComputedStyle(_probe).color.match(/rgba?\(([^)]+)\)/);
+  if (!m) return null;
+  const p = m[1].split(',').map(parseFloat);
+  return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+}
+function _lum(c) { const f = v => { v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }; return .2126 * f(c.r) + .7152 * f(c.g) + .0722 * f(c.b); }
+function _over(top, bot) {
+  const a = top.a + bot.a * (1 - top.a);
+  return a ? { r: (top.r * top.a + bot.r * bot.a * (1 - top.a)) / a,
+               g: (top.g * top.a + bot.g * bot.a * (1 - top.a)) / a,
+               b: (top.b * top.a + bot.b * bot.a * (1 - top.a)) / a, a } : { r: 0, g: 0, b: 0, a: 0 };
+}
+function _compose(layers) { let c = { ...layers[layers.length - 1], a: 1 }; for (let i = layers.length - 2; i >= 0; i--) c = _over(layers[i], c); return c; }
+function _effBg(el) {
+  const layers = [];
+  for (let n = el; n; n = n.parentElement) {
+    if (n.dataset && n.dataset.bg) { const d = parseColor(n.dataset.bg); if (d) { layers.push({ ...d, a: 1 }); return _compose(layers); } }
+    const cs = getComputedStyle(n);
+    const bc = parseColor(cs.backgroundColor);
+    if (bc && bc.a > 0) layers.push(bc);
+    if (bc && bc.a >= 1) return _compose(layers);
+    if (cs.backgroundImage !== 'none') return null; // gradient/image with no data-bg -> unverifiable
+  }
+  layers.push(parseColor(getComputedStyle(document.body).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 });
+  return _compose(layers);
+}
+function _ratio(fg, bg) { const l1 = _lum(_over(fg, bg)), l2 = _lum(bg); return (Math.max(l1, l2) + .05) / (Math.min(l1, l2) + .05); }
+// axe-core (industry-standard rules engine, vendored in the plugin) runs on
+// every option panel when the page is served by the hub; its color-contrast
+// rule stays off because the composited data-bg-aware checker below covers it.
+const _axeCan = location.pathname.startsWith('/decision/');
+let _axeLoad = null;
+function loadAxe() {
+  if (!_axeCan) return Promise.resolve(null);
+  if (!_axeLoad) _axeLoad = new Promise(res => {
+    const sc = document.createElement('script'); sc.src = '/vendor/axe.min.js';
+    sc.onload = () => res(window.axe); sc.onerror = () => res(null);
+    document.head.appendChild(sc);
+  });
+  return _axeLoad;
+}
+async function axeSweep() {
+  const axe = await loadAxe();   // null when opened as a plain file — the size checks below still run
+  const issues = [];
+  for (const p of document.querySelectorAll('.option.panel')) {
+    const shown = p.classList.contains('active');
+    if (!shown) p.classList.add('axe-sweep');   // render offscreen so hidden tabs are measurable
+    // WCAG 2.5.8: interactive targets at least 24x24 CSS px (measurable only while rendered)
+    for (const el of p.querySelectorAll('.preview button, .preview a[href], .preview input, .preview select, .preview textarea, .preview [role="button"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.height && (r.width < 24 || r.height < 24))
+        issues.push(`Option ${p.dataset.option} [target-size] ${el.tagName.toLowerCase()}${el.dataset.testid ? '#' + el.dataset.testid : ''}: ${Math.round(r.width)}\u00D7${Math.round(r.height)}px < 24\u00D724 (WCAG 2.5.8)`);
+    }
+    if (axe) try {
+      const res = await axe.run(p, { resultTypes: ['violations'], rules: { 'color-contrast': { enabled: false } } });
+      for (const v of res.violations)
+        for (const n of v.nodes.slice(0, 3))
+          issues.push(`Option ${p.dataset.option} [axe:${v.id}] ${n.target.join(' ')}: ${v.help}`);
+    } catch {}
+    if (!shown) p.classList.remove('axe-sweep');
+  }
+  return issues;
+}
+
+// per-option Score panel (hover/focus the Score button): category scores fed by
+// the audit; new categories (performance, semantics depth, ...) plug in here.
+function updateScores(issues) {
+  document.querySelectorAll('.option').forEach(s => {
+    const btn = s.querySelector('.score'), panel = s.querySelector('.score-panel');
+    if (!btn || !panel) return;
+    const mine = issues.filter(i => i.startsWith(`Option ${s.dataset.option} `) || i.startsWith(`Option ${s.dataset.option}:`) || i.startsWith(`Option ${s.dataset.option}[`));
+    const cat = { 'Contrast (WCAG)': 0, 'Semantics': 0, 'Testability': 0, 'i18n coverage': 0, 'axe-core': 0 };
+    for (const i of mine) {
+      if (i.includes('[axe:')) cat['axe-core']++;
+      else if (i.includes('data-testid') || i.includes('[target-size]') || i.includes('autocomplete')) cat['Testability']++;
+      else if (i.includes('contrast') || i.includes('data-bg')) cat['Contrast (WCAG)']++;
+      else if (i.includes('data-i18n')) cat['i18n coverage']++;
+      else cat['Semantics']++;
+    }
+    const globalI18n = issues.filter(i => i.startsWith('i18n:')).length;
+    btn.classList.toggle('bad', mine.length > 0);
+    btn.classList.toggle('good', mine.length === 0);
+    btn.textContent = mine.length ? `Score · ${mine.length}✗` : 'Score ✓';
+    panel.innerHTML = `<h4>Option ${s.dataset.option} — audit scores</h4>` +
+      Object.entries(cat).map(([k, v]) => `<div class="row"><span>${k}</span><span class="${v ? 'fail' : 'ok'}">${v ? v + ' issue' + (v > 1 ? 's' : '') : '✓ pass'}</span></div>`).join('') +
+      (globalI18n ? `<div class="row"><span>i18n dictionary (page-wide)</span><span class="fail">${globalI18n} missing</span></div>` : '') +
+      '<div class="note">Re-scored on every theme/language change. Details in the red banner when failing.</div>';
+  });
+}
+let _auditRun = 0;
+async function auditA11y() {
+  const run = ++_auditRun;
+  const issues = [];
+  document.querySelectorAll('.option .preview *').forEach(el => {
+    const s = el.closest('.option');
+    const cs = getComputedStyle(el);
+    const where = `Option ${s.dataset.option} [${elPath(el, s.querySelector('.preview'))}]`;
+    const tag = el.tagName;
+    // contrast
+    const checks = [];
+    if ([...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()))
+      checks.push({ col: parseColor(cs.color), label: (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30) });
+    if ((tag === 'INPUT' || tag === 'TEXTAREA') && el.getAttribute('placeholder')) {
+      const pc = parseColor(getComputedStyle(el, '::placeholder').color);
+      if (pc) checks.push({ col: pc, label: 'placeholder "' + el.getAttribute('placeholder') + '"' });
+    }
+    if (checks.length) {
+      const bg = _effBg(el);
+      if (!bg) issues.push(`${where}: gradient/image background without data-bg — add data-bg="#rrggbb" so contrast can be verified`);
+      else {
+        const fs = parseFloat(cs.fontSize), bold = parseInt(cs.fontWeight, 10) >= 700;
+        const min = fs >= 24 || (fs >= 18.66 && bold) ? 3 : 4.5;
+        for (const ch of checks) {
+          if (!ch.col) continue;
+          const r = _ratio(ch.col, bg);
+          if (r < min) issues.push(`${where} "${ch.label}": contrast ${r.toFixed(2)}:1 < ${min}:1`);
+        }
+      }
+    }
+    // semantics
+    if (tag === 'IMG' && !el.hasAttribute('alt'))
+      issues.push(`${where}: <img> without alt`);
+    if (((tag === 'INPUT' && !['hidden', 'submit', 'button', 'image'].includes(el.type)) || tag === 'TEXTAREA' || tag === 'SELECT')) {
+      const named = (el.labels && el.labels.length) || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('title');
+      if (!named) issues.push(`${where}: form control has no accessible name — add a <label for>, aria-label, or title (placeholder alone is not one)`);
+    }
+    if (tag === 'BUTTON' || (tag === 'A' && el.hasAttribute('href')) || ['button', 'link'].includes(el.getAttribute('role'))) {
+      const named = el.textContent.trim() || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('title');
+      if (!named) issues.push(`${where}: interactive element has no accessible text — add text or aria-label`);
+    }
+    const interactive = tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'SUMMARY' ||
+      (tag === 'INPUT' && el.type !== 'hidden') ||
+      (tag === 'LABEL' && (el.control || el.querySelector('input,select,textarea'))) ||
+      el.closest('button, a[href], [tabindex], label');
+    if (cs.cursor === 'pointer' && !interactive)
+      issues.push(`${where}: styled clickable (cursor:pointer) but not keyboard-accessible — use <button>/<a href> or add role="button" tabindex="0"`);
+    // testability + input-purpose standards
+    const isInteractive = tag === 'BUTTON' || tag === 'SELECT' || tag === 'TEXTAREA' ||
+      (tag === 'A' && el.hasAttribute('href')) || (tag === 'INPUT' && el.type !== 'hidden') || el.getAttribute('role') === 'button';
+    if (isInteractive && !el.dataset.testid)
+      issues.push(`${where}: interactive element missing data-testid — add a stable test id for e2e hooks`);
+    if (tag === 'INPUT' && (el.type === 'password' || el.type === 'email' || /email|e-?mail|correo|邮箱/i.test((el.getAttribute('placeholder') || '') + (el.getAttribute('aria-label') || ''))) && !el.getAttribute('autocomplete'))
+      issues.push(`${where}: email/password input missing autocomplete (WCAG 1.3.5 Identify Input Purpose)`);
+  });
+  if (LANGS.length > 1) {
+    document.querySelectorAll('.option .preview *').forEach(el => {
+      const s = el.closest('.option');
+      if ([...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && !el.closest('[data-i18n]'))
+        issues.push(`Option ${s.dataset.option} [${elPath(el, s.querySelector('.preview'))}]: hardcoded text "${el.textContent.trim().slice(0, 20)}" — add data-i18n for multi-language`);
+      if (el.getAttribute('placeholder') && !el.dataset.i18nPlaceholder)
+        issues.push(`Option ${s.dataset.option}: placeholder "${el.getAttribute('placeholder')}" not translatable — add data-i18n-placeholder`);
+    });
+    const used = new Set();
+    document.querySelectorAll('[data-i18n],[data-i18n-placeholder],[data-i18n-aria]').forEach(el => {
+      for (const k of ['i18n', 'i18nPlaceholder', 'i18nAria']) if (el.dataset[k]) used.add(el.dataset[k]);
+    });
+    for (const l of LANGS) for (const k of used) if (I18N[l][k] == null) issues.push(`i18n: key "${k}" missing in language "${l}"`);
+  }
+  issues.push(...await axeSweep());
+  if (run !== _auditRun) return issues;   // superseded by a newer audit run
+  window.__a11yIssues = issues;
+  updateScores(issues);
+  renderA11yReport(issues);
+  return issues;
+}
+// red failure bar: collapsible, grouped per option (A, B, C..., plus Page-wide)
+let _a11yCollapsed = false;
+function renderA11yReport(issues) {
+  let bar = document.getElementById('a11y-report');
+  if (!issues.length) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'a11y-report';
+    bar.innerHTML = '<button id="a11y-toggle" type="button" aria-expanded="true"></button><div id="a11y-body"></div>';
+    document.body.appendChild(bar);
+    bar.querySelector('#a11y-toggle').addEventListener('click', () => {
+      _a11yCollapsed = !_a11yCollapsed;
+      bar.classList.toggle('collapsed', _a11yCollapsed);
+      bar.querySelector('#a11y-toggle').setAttribute('aria-expanded', String(!_a11yCollapsed));
+      renderA11yReport(window.__a11yIssues || []);
+    });
+  }
+  bar.classList.toggle('collapsed', _a11yCollapsed);
+  const groups = {};
+  for (const i of issues) {
+    const m = i.match(/^Option (\S+?)[\s:\[]/);
+    (groups[m ? m[1] : 'Page'] = groups[m ? m[1] : 'Page'] || []).push(i);
+  }
+  const names = Object.keys(groups).sort();
+  bar.querySelector('#a11y-toggle').textContent = (_a11yCollapsed ? '\u25B8 ' : '\u25BE ') +
+    '\u26A0 A11y failures \u2014 ' + names.map(k => `${k === 'Page' ? 'page' : k} ${groups[k].length}`).join(' \u00B7 ');
+  const body = bar.querySelector('#a11y-body');
+  body.innerHTML = '';
+  for (const k of names) {
+    const d = document.createElement('details'); d.open = true;
+    const su = document.createElement('summary');
+    su.textContent = (k === 'Page' ? 'Page-wide' : 'Option ' + k) + ' \u2014 ' + groups[k].length;
+    d.appendChild(su);
+    const ul = document.createElement('ul');
+    for (const i of groups[k]) {
+      const li = document.createElement('li');
+      const lab = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = i; cb.className = 'a11y-pick'; cb.setAttribute('aria-label', 'select issue to fix');
+      lab.appendChild(cb); lab.appendChild(document.createTextNode(i));
+      li.appendChild(lab); ul.appendChild(li);
+    }
+    d.appendChild(ul); body.appendChild(d);
+  }
+  // tick the issues you want fixed, add an optional note, send — the card stays open
+  const act = document.createElement('div'); act.className = 'a11y-actions';
+  const note = document.createElement('input');
+  note.id = 'a11y-note'; note.placeholder = 'optional note for the agent'; note.setAttribute('aria-label', 'note for the agent');
+  const send = document.createElement('button'); send.type = 'button'; send.id = 'a11y-send'; send.textContent = 'Send selected to agent';
+  act.appendChild(note); act.appendChild(send); body.appendChild(act);
+  send.addEventListener('click', () => {
+    const picked = [...bar.querySelectorAll('.a11y-pick:checked')].map(c => c.value);
+    if (!picked.length) { send.textContent = 'Select issues first'; setTimeout(() => { send.textContent = 'Send selected to agent'; }, 1500); return; }
+    const lines = ['### A11y fixes requested — panel-ux', ...picked.map(p => '- ' + p)];
+    const n = note.value.trim();
+    if (n) lines.push('- Notes: ' + n);
+    deliver(lines.join('\n'), false, true);
+    send.textContent = 'Sent \u2713';
+    setTimeout(() => { send.textContent = 'Send selected to agent'; }, 2000);
+  });
+}
+
+
+// Served by the decision hub (ui-hub.sh) the page POSTs the answer back; opened
+// as a plain file it falls back to clipboard -> execCommand -> auto-select.
+const HUB_ID = location.pathname.startsWith('/decision/') ? decodeURIComponent(location.pathname.split('/').pop()) : null;
+const statusEl = () => document.getElementById('status');
+async function deliver(text, forceCopy = false, keep = false) {
+  const out = document.getElementById('out');
+  out.textContent = text; out.style.display = 'block';
+  if (HUB_ID && !forceCopy) {
+    try {
+      const r = await fetch('/api/answer', { method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({ id: HUB_ID, selection: text, keep }) });
+      if (r.ok) { statusEl().textContent = keep ? 'Sent to the agent — this card stays open for your final pick.'
+                                                : 'Sent to the agent — keep this tab open, it picks it up automatically.'; return; }
+    } catch {}
+  }
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+  if (!copied) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { copied = document.execCommand('copy'); } catch {}
+    ta.remove();
+  }
+  if (copied) {
+    statusEl().textContent = 'Copied — paste it to the agent.';
+  } else {
+    window.getSelection().selectAllChildren(out);
+    statusEl().textContent = 'Clipboard blocked — the text above is selected, press Ctrl/Cmd+C.';
+  }
+}
+function withNotes(lines) {
+  const notes = document.getElementById('notes').value.trim();
+  if (notes) lines.push(`- Notes: ${notes}`);
+  return lines.join('\n');
+}
+document.querySelectorAll('.use').forEach(btn => btn.addEventListener('click', () => {
+  const s = btn.closest('.option');
+  setFavorite(s);
+  const lines = [`### UI selection — panel-ux`,
+                 `- Use: Option ${s.dataset.option} — ${s.dataset.name} (as-is, final)`];
+  const en = elementNotes(s, '  ');
+  if (en.length) lines.push('- Element notes (apply to the chosen option):', ...en);
+  deliver(withNotes(lines));
+}));
+function composed() {
+  const fav = document.querySelector('.option.favorite');
+  const lines = ['### UI selection — panel-ux'];
+  if (fav) {
+    lines.push(`- Favorite: Option ${fav.dataset.option} — ${fav.dataset.name}`);
+  } else {
+    lines.push('- Favorite: (none picked)');
+  }
+  const liked = [];
+  document.querySelectorAll('.option').forEach(s => {
+    const ks = [...s.querySelectorAll('.aspects input:checked')].map(i => i.value);
+    if (ks.length) liked.push(`  - Option ${s.dataset.option} (${s.dataset.name}): ${ks.join(', ')}`);
+  });
+  if (liked.length) lines.push('- Liked aspects:', ...liked);
+  const en = elementNotes(document, '  ');
+  if (en.length) lines.push('- Element notes:', ...en);
+  return withNotes(lines);
+}
+document.getElementById('send').addEventListener('click', () => deliver(composed()));
+document.getElementById('copy').addEventListener('click', () => deliver(composed(), true));
+
+// favorite: at most one option at a time (radio-like), toggled by a plain button
+function setFavorite(section) {
+  document.querySelectorAll('.option').forEach(s => {
+    const on = s === section;
+    s.classList.toggle('favorite', on);
+    const btn = s.querySelector('.fav');
+    btn.classList.toggle('on', on);
+    btn.textContent = on ? '★ Favorite' : '☆ Favorite';
+  });
+  refreshTabDone();
+}
+document.querySelectorAll('.option .fav').forEach(btn => btn.addEventListener('click', () => {
+  const s = btn.closest('.option');
+  setFavorite(s.classList.contains('favorite') ? null : s);
+}));
+
+// tabs: toggle between one option (or Review) at a time — no scrolling
+const tabs = [...document.querySelectorAll('.tab')];
+const panels = [...document.querySelectorAll('.panel')];
+function showTab(name) {
+  tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  panels.forEach(p => p.classList.toggle('active', p.dataset.tab === name));
+  if (name === 'review') renderSummary();
+}
+tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+
+function renderSummary() {
+  const el = document.getElementById('summary');
+  const fav = document.querySelector('.option.favorite');
+  const parts = [];
+  parts.push(`<h3>Favorite</h3><div>${fav ? `Option ${fav.dataset.option} — ${fav.dataset.name}` : '<span class="empty">none picked yet</span>'}</div>`);
+  const liked = [...document.querySelectorAll('.option')].map(s => {
+    const ks = [...s.querySelectorAll('.aspects input:checked')].map(i => i.value);
+    return ks.length ? `<li>Option ${s.dataset.option} (${s.dataset.name}): ${ks.join(', ')}</li>` : null;
+  }).filter(Boolean);
+  parts.push(`<h3>Liked aspects</h3>${liked.length ? `<ul>${liked.join('')}</ul>` : '<div class="empty">none ticked</div>'}`);
+  const notes = elementNotes(document, '');
+  parts.push(`<h3>Element notes</h3>${notes.length ? `<ul>${notes.map(n => `<li>${n}</li>`).join('')}</ul>` : '<div class="empty">none pinned</div>'}`);
+  el.innerHTML = parts.join('');
+}
+function refreshTabDone() {
+  document.querySelectorAll('.tab').forEach(t => {
+    if (t.dataset.tab === 'review') return;
+    const s = document.querySelector(`.option[data-option="${t.dataset.tab}"]`);
+    const hasPick = s && (s.classList.contains('favorite') || s.querySelectorAll('.aspects input:checked').length);
+    t.classList.toggle('done', !!hasPick);
+  });
+}
+
+// element-level annotation: toggle Annotate, click an element in the mockup, type the note.
+// Notes live on the element (data-note) and are collected at send time with a selector path.
+function elPath(el, root) {
+  const parts = [];
+  while (el && el !== root && parts.length < 5) {
+    let p = el.tagName.toLowerCase();
+    if (el.classList.length) p += '.' + [...el.classList].slice(0, 2).join('.');
+    parts.unshift(p);
+    el = el.parentElement;
+  }
+  return parts.join(' > ');
+}
+function elementNotes(scope, indent) {
+  const out = [];
+  scope.querySelectorAll('.preview [data-note]').forEach(el => {
+    const s = el.closest('.option');
+    const txt = el.textContent.trim().slice(0, 40).replace(/\s+/g, ' ');
+    out.push(`${indent}- Option ${s.dataset.option} [${elPath(el, s.querySelector('.preview'))}] "${txt}": ${el.dataset.note}`);
+  });
+  return out;
+}
+document.querySelectorAll('.tgl-annot').forEach(btn => btn.addEventListener('click', () => {
+  const s = btn.closest('.option');
+  const on = s.classList.toggle('annotating');
+  btn.textContent = on ? 'Done annotating' : 'Annotate';
+  btn.classList.toggle('on', on);
+}));
+document.querySelectorAll('.option .preview').forEach(pv => pv.addEventListener('click', e => {
+  const s = pv.closest('.option');
+  if (!s.classList.contains('annotating')) return;
+  e.preventDefault(); e.stopPropagation();
+  const t = e.target;
+  if (t === pv) return;
+  const note = window.prompt(`Note for ${elPath(t, pv)} "${t.textContent.trim().slice(0, 40)}" (empty removes):`, t.dataset.note || '');
+  if (note === null) return;
+  if (note.trim()) { t.dataset.note = note.trim(); t.classList.add('noted'); }
+  else { delete t.dataset.note; t.classList.remove('noted'); }
+  refreshTabDone();
+}, true));
+document.querySelectorAll('.aspects input').forEach(i => i.addEventListener('change', refreshTabDone));
+
+// shuffle option tab order on every load — kills position bias in the pick.
+// Review's button always stays last; option panels can stay in source order
+// since only the active one is ever visible.
+const bar = document.querySelector('.tabbar');
+const reviewBtn = bar.querySelector('[data-tab="review"]');
+const optionTabs = tabs.filter(t => t.dataset.tab !== 'review');
+optionTabs.sort(() => Math.random() - 0.5).forEach(t => bar.insertBefore(t, reviewBtn));
+
+// open on the first (post-shuffle) option tab
+showTab(optionTabs[0]?.dataset.tab || 'review');
+refreshTabDone();
+auditA11y();
+</script>
+
+<script>
+(function () {
+  const q = new URLSearchParams(location.search);
+  function metrics(region) {
+    const top = region.getBoundingClientRect().top, H = region.clientHeight;
+    const vis = el => el.offsetParent !== null || el.getClientRects().length;
+    const ctl = [...region.querySelectorAll('button, input, select')].filter(vis);
+    const inView = ctl.filter(el => el.getBoundingClientRect().bottom - top <= H);
+    const input = region.querySelector('[data-input]');
+    const ib = input ? input.getBoundingClientRect().bottom - top : null;
+    let content = 0;
+    region.querySelectorAll('*').forEach(el => { const b = el.getBoundingClientRect().bottom - top; if (b > content) content = b; });
+    return { controls: ctl.length, controls_in_view: inView.length,
+             chrome_rows: region.querySelectorAll('[data-chrome]').length,
+             input_bottom_px: ib && Math.round(ib), input_visible: ib !== null && ib <= H,
+             content_px: Math.round(content), region_px: H };
+  }
+  if (q.get('measure')) {
+    const out = {};
+    document.querySelectorAll('[data-frame]').forEach(f => {
+      const panel = f.closest('.option.panel');
+      if (panel) panel.classList.add('active');
+      const base = f.closest('details'); if (base) base.open = true;
+      out[f.dataset.frame] = metrics(f.querySelector('.bl-region'));
+      if (panel) panel.classList.remove('active');
+    });
+    const pre = document.createElement('pre'); pre.id = 'measure'; pre.textContent = JSON.stringify(out);
+    document.body.appendChild(pre);
+  }
+  const shot = q.get('shot');
+  if (shot) {
+    const f = document.querySelector('[data-frame="' + shot + '"] .bl-region');
+    if (f) { const c = f.cloneNode(true); document.body.innerHTML = ''; document.body.className = 'shot'; document.body.appendChild(c); }
+  }
+})();
+</script>
+</body>
+</html>

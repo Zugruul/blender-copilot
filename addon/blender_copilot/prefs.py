@@ -38,6 +38,38 @@ def _speak_changed(self, context):
         operators.stop_speaking()
 
 
+def _voice_items(self, context):
+    """The Voice drop-down items. Blender keeps pointers into the list it
+    got last, so the list is replaced only when its content changes."""
+    from . import operators
+
+    items = sm.voice_items(operators.STATE.voices, getattr(self, "tts_voice", ""))
+    fresh = [(i, name, tip, n) for n, (i, name, tip) in enumerate(items)]
+    if fresh != operators.STATE.voice_items:
+        operators.STATE.voice_items = fresh
+    return operators.STATE.voice_items
+
+
+def _voice_ids(self):
+    """The item ids, built without touching the kept item list."""
+    from . import operators
+
+    return [i for i, _, _ in sm.voice_items(operators.STATE.voices,
+                                             getattr(self, "tts_voice", ""))]
+
+
+def _voice_get(self):
+    chosen = getattr(self, "tts_voice", "") or sm.VOICE_DEFAULT
+    ids = _voice_ids(self)
+    return ids.index(chosen) if chosen in ids else 0
+
+
+def _voice_set(self, value):
+    ids = _voice_ids(self)
+    if 0 <= value < len(ids):
+        self.tts_voice = "" if ids[value] == sm.VOICE_DEFAULT else ids[value]
+
+
 class CopilotPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
@@ -142,11 +174,22 @@ class CopilotPreferences(bpy.types.AddonPreferences):
     whisper_path: bpy.props.StringProperty(
         name="whisper-cli", description="Path of whisper-cli. Empty: the voice folder, then PATH",
         subtype="FILE_PATH", default="")
+    steps_view: bpy.props.EnumProperty(
+        name="Steps view", description="How the steps of an answer show",
+        items=[("STEP", "Step", "One step at a time, with Back and Next"),
+               ("LIST", "List", "All steps as a numbered list"),
+               ("BOTH", "Both", "The step card, then the full list")],
+        default="STEP")
     speak_answers: bpy.props.BoolProperty(
-        name="Speak answers", description="Read each answer aloud with the system voice",
+        name="Speak answers",
+        description="Speak answers: read each answer aloud with the system voice. Off: later "
+                    "answers stay silent (Stop speech ends the one that plays)",
         default=False, update=_speak_changed)
     tts_voice: bpy.props.StringProperty(
-        name="Voice", description="The voice name. Empty: the system default", default="")
+        name="Voice name", description="The voice name. Empty: the system default", default="")
+    tts_voice_pick: bpy.props.EnumProperty(
+        name="Voice", description="The voice that speaks the answers",
+        items=_voice_items, get=_voice_get, set=_voice_set)
     tts_rate: bpy.props.IntProperty(
         name="Rate", description="Speech rate, -10 (slow) to 10 (fast)", default=0,
         min=-10, max=10)
@@ -182,6 +225,7 @@ def draw_settings(layout, p, status, totals, voices=None, sessions=None):
             col.label(text=sm.setx_help(var), icon="BLANK1")
     col.label(text="Keys come only from environment variables; Copilot never stores them.")
     col.label(text="Without a key, shortcut answers still work.")
+    # A subscription item has no charge per answer: no dollar value (V7).
     line = sm.totals_line(totals)
     if line:
         col.label(text=line)
@@ -237,10 +281,12 @@ def draw_settings(layout, p, status, totals, voices=None, sessions=None):
     _lines(col, [sm.engine_line("Voice output", voice.get("tts") if status else None)])
     col.prop(p, "speak_answers")
     row = col.row(align=True)
-    row.prop(p, "tts_voice")
-    row.operator("copilot.list_voices", text="", icon="VIEWZOOM")
-    if voices:
-        col.label(text="Voices: " + ", ".join(voices[:8]))
+    row.prop(p, "tts_voice_pick")
+    row.operator("copilot.list_voices", text="", icon="FILE_REFRESH")
+    row.operator("copilot.test_voice", text="", icon="PLAY_SOUND")
+    _, note = sm.chosen_voice({"tts_voice": getattr(p, "tts_voice", "")}, voices)
+    if note:
+        col.label(text=note, icon="ERROR")
     col.prop(p, "tts_rate")
     layout.operator("copilot.refresh_status", icon="FILE_REFRESH")
 

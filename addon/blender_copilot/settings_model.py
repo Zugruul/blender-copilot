@@ -59,6 +59,7 @@ DEFAULTS = {
     "tts_voice": "",
     "tts_rate": 0,
     "listen_file": "",
+    "steps_view": "STEP",
     "anthropic_access": "AUTO",
     "openai_access": "AUTO",
     "claude_path": "",
@@ -282,10 +283,39 @@ def stt_options(settings):
     return out
 
 
-def tts_options(settings):
-    """The "tts" field of speak and voices."""
-    out = {"rate": max(-10, min(int(settings.get("tts_rate") or 0), 10))}
+VOICE_DEFAULT = "DEFAULT"
+TEST_SENTENCE = "Hello, this is the Copilot voice."
+
+
+def voice_items(voices, chosen):
+    """(id, name, description) of the Voice drop-down: System default first,
+    then the voices of the speech engine. A chosen voice that is gone still
+    shows, marked, so the choice does not change by itself."""
+    items = [(VOICE_DEFAULT, "System default", "The default voice of the system")]
+    for name in voices or ():
+        items.append((name, name, "Speak with " + name))
+    if chosen and chosen not in (voices or ()):
+        label = chosen + " (not installed)" if voices else chosen
+        items.append((chosen, label, "The chosen voice"))
+    return items
+
+
+def chosen_voice(settings, voices):
+    """(voice for speech or None, note or None). A chosen voice that the
+    known voice list does not have falls back to the system default."""
     voice = _text(settings, "tts_voice")
+    if not voice:
+        return None, None
+    if voices and voice not in voices:
+        return None, "Voice {} is not installed: the system default speaks.".format(voice)
+    return voice, None
+
+
+def tts_options(settings, voices=None):
+    """The "tts" field of speak and voices (the fallback voice when the
+    chosen one is not installed)."""
+    out = {"rate": max(-10, min(int(settings.get("tts_rate") or 0), 10))}
+    voice, _ = chosen_voice(settings, voices)
     if voice:
         out["voice"] = voice
     return out
@@ -314,15 +344,20 @@ def setx_help(env_var):
 
 
 def totals_line(totals):
-    """The session cost and latency per provider with answers."""
+    """The session cost and latency per provider and access with answers. A
+    subscription item (access cli) has no charge per answer, so it has no
+    dollar value; an API item keeps its cost."""
     parts = []
     for item in totals or ():
         answers = int(item.get("answers") or 0)
         if answers <= 0:
             continue
-        parts.append("{} {} answer{}, ${:.4f}, {:.0f} ms each".format(
-            LABELS.get(item.get("provider"), item.get("provider")), answers,
-            "" if answers == 1 else "s", float(item.get("cost_usd") or 0.0),
+        cli = item.get("access") == "cli"
+        cost = "" if cli else ", ${:.4f}".format(float(item.get("cost_usd") or 0.0))
+        parts.append("{}{} {} answer{}{}, {:.0f} ms each".format(
+            LABELS.get(item.get("provider"), item.get("provider")),
+            " subscription" if cli else "", answers,
+            "" if answers == 1 else "s", cost,
             float(item.get("latency_ms") or 0.0) / answers))
     return "Session: " + "; ".join(parts) if parts else ""
 

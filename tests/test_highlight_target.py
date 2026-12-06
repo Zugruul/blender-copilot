@@ -69,9 +69,10 @@ class PlanHighlightTest(unittest.TestCase):
 
 
 class FormatTest(unittest.TestCase):
-    def test_router_usage(self):
+    def test_router_usage_has_no_cost(self):
+        # A router answer never costs money: no dollar value (R5, V7).
         reply = {"source": "router", "usage": {"latency_ms": 0.42, "cost_usd": 0.0}}
-        self.assertEqual(format_usage(reply), "router · 0.4 ms · $0")
+        self.assertEqual(format_usage(reply), "router · 0.4 ms")
 
     def test_llm_usage(self):
         reply = {"source": "llm", "usage": {
@@ -106,6 +107,17 @@ class PanelWrapWidthTest(unittest.TestCase):
         width = panel_wrap_width(_context(364, 1.0, 1.5))
         self.assertLessEqual(width, 30)
         self.assertGreaterEqual(width, 20)
+
+    def test_the_width_comes_from_the_v9_measure(self):
+        # Review 1 finding 7. Measured on Windows (Blender 4.5.17, widget font
+        # 11 pt): real answer text is at most 5.66 px a character at scale 1;
+        # an icon label line has 289 px of a 420 px sidebar at 150 %.
+        self.assertEqual(panel_wrap_width(_context(420, 1.0, 1.5)), 32)
+        self.assertEqual(panel_wrap_width(_context(280, 1.0, 1.0)), 32)
+        for region, scale in ((420, 1.5), (280, 1.0), (300, 1.5), (600, 1.0)):
+            chars = panel_wrap_width(_context(region, 1.0, scale))
+            usable = region - 87 * scale
+            self.assertLessEqual(chars * 5.66 * scale, usable, (region, scale))
 
     def test_a_larger_scale_gives_fewer_characters(self):
         self.assertLess(panel_wrap_width(_context(400, 1.0, 2.0)),

@@ -13,6 +13,7 @@ import os
 import bpy
 
 from . import highlight, prefs
+from . import panel_model as pm
 from . import settings_model as sm
 from .core_client import CoreClient, resolve_command
 from .highlight_target import format_usage, plan_highlight
@@ -43,6 +44,7 @@ class _State:
     status = None  # the last status reply: providers' key state, voice engines
     totals = None  # session totals per provider, from the last LLM answer
     voices = []  # voice names from the last voices reply
+    voice_items = []  # the Voice drop-down items (Blender needs a kept reference)
     listen = "idle"  # "idle", "starting", "listening" or "transcribing"
     speak_id = None  # the id of the speak request that runs
     sessions = []  # from the last session_list reply
@@ -60,11 +62,7 @@ class _State:
     session_items = []  # the drop-down items (Blender needs a kept reference)
 
 
-LISTEN_LINES = {
-    "starting": "Starting the microphone…",
-    "listening": "Listening… press Stop to send",
-    "transcribing": "Transcribing…",
-}
+LISTEN_LINES = pm.LISTEN_LINES
 TEXT_NOTHING_HEARD = "Nothing was heard. Press Listen and speak, or type the question."
 
 
@@ -96,9 +94,7 @@ def _note(role, text):
 
 def memory_line(memory):
     """The panel line for the conversation memory."""
-    return "Memory: {} turns · {}/{} tokens".format(
-        memory.get("turns", 0), memory.get("tokens", 0), memory.get("budget", 0)
-    )
+    return pm.memory_line(memory)
 
 
 def _redraw():
@@ -150,12 +146,22 @@ def stop_speaking():
         STATE.client.speak_stop()
 
 
+def _tts(context):
+    """The speech options: the chosen voice, or the default when it is gone."""
+    return sm.tts_options(prefs.settings(context), STATE.voices)
+
+
+def voice_note(context):
+    """The note when the chosen voice is gone, else None."""
+    return sm.chosen_voice(prefs.settings(context), STATE.voices)[1]
+
+
 def _speak_next():
     """Speaks the next waiting sentence when no speech runs."""
     if STATE.speak_id is not None or not STATE.speech or STATE.client is None:
         return
     text = STATE.speech.pop(0)
-    STATE.speak_id = STATE.client.speak(text, sm.tts_options(prefs.settings(bpy.context)))
+    STATE.speak_id = STATE.client.speak(text, _tts(bpy.context))
 
 
 def _speech_feed(request_id, text, final=False):
@@ -165,6 +171,7 @@ def _speech_feed(request_id, text, final=False):
         return
     if request_id in STATE.muted:
         return
+    text = pm.speakable(text)
     STATE.speech_owner = request_id
     if STATE.speech_ask != request_id:
         STATE.speech = []
@@ -382,6 +389,8 @@ def _handle(event):
         STATE.totals = reply["totals"]
     if reply.get("guide"):
         _start_guide(reply["guide"])
+        # The panel folds this answer while its guide runs: no steps twice.
+        (streamed if streamed is not None else entry)["guide"] = reply["guide"].get("id")
     if reply.get("session"):
         _refresh_sessions()
     if reply.get("stopped"):
@@ -674,6 +683,10 @@ class COPILOT_OT_listen(bpy.types.Operator):
     bl_idname = "copilot.listen"
     bl_label = "Listen"
 
+    @classmethod
+    def description(cls, context, properties):
+        return pm.listen_description(STATE.listen)
+
     def execute(self, context):
         if STATE.listen == "idle":
             stop_speaking()
@@ -715,6 +728,8 @@ class COPILOT_OT_settings(bpy.types.Operator):
     def invoke(self, context, event):
         # The CLIs are checked again: a sign-in after start shows here.
         _request_status(context, cli=True)
+        # The Voice drop-down lists the voices the speech engine has now.
+        _client(context).voices(sm.tts_options(prefs.settings(context)))
         return context.window_manager.invoke_popup(self, width=480)
 
     def draw(self, context):
@@ -741,8 +756,22 @@ class COPILOT_OT_refresh_status(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class COPILOT_OT_test_voice(bpy.types.Operator):
+    """Speak one short sentence with the chosen voice"""
+
+    bl_idname = "copilot.test_voice"
+    bl_label = "Test voice"
+
+    def execute(self, context):
+        stop_speaking()
+        client = STATE.client if STATE.client is not None else _client(context)
+        STATE.speak_id = client.speak(sm.TEST_SENTENCE, _tts(context))
+        _ensure_timer()
+        return {"FINISHED"}
+
+
 class COPILOT_OT_list_voices(bpy.types.Operator):
-    """List the voices of the system speech engine"""
+    """Read the voice list of the system speech engine again"""
 
     bl_idname = "copilot.list_voices"
     bl_label = "List voices"
@@ -767,6 +796,74 @@ class COPILOT_OT_stop(bpy.types.Operator):
             for request_id in sorted(client.pending(kinds=("ask",))):
                 client.stop_ask(request_id)
             _ensure_timer()
+        stop_speaking()
+        return {"FINISHED"}
+
+
+def local_index():
+    """The step of the newest answer with steps that the steps box shows
+    (0 for a new answer). It is kept in the answer entry itself."""
+    entry = pm.steps_entry(STATE.messages)
+    return entry.get("step_index", 0) if entry is not None else 0
+
+
+def _move_local(delta):
+    entry = pm.steps_entry(STATE.messages)
+    if entry is None:
+        return
+    total = pm.step_count(STATE.messages)
+    entry["step_index"] = min(max(local_index() + delta, 0), total - 1)
+
+
+class COPILOT_OT_step_move(bpy.types.Operator):
+    """Go back one step of the answer"""
+
+    bl_idname = "copilot.step_move"
+    bl_label = "Step back"
+
+    delta: bpy.props.IntProperty(name="Steps", default=-1)
+
+    def execute(self, context):
+        _move_local(self.delta)
+        return {"FINISHED"}
+
+
+class COPILOT_OT_step_next(bpy.types.Operator):
+    """Go to the next step of the answer"""
+
+    bl_idname = "copilot.step_next"
+    bl_label = "Next step"
+
+    def execute(self, context):
+        _move_local(1)
+        return {"FINISHED"}
+
+
+class COPILOT_OT_steps_view_cycle(bpy.types.Operator):
+    """Steps: one step, all steps as a list, or both"""
+
+    bl_idname = "copilot.steps_view_cycle"
+    bl_label = "Steps view"
+
+    @classmethod
+    def description(cls, context, properties):
+        p = prefs.addon_prefs(context)
+        return pm.steps_view_description(getattr(p, "steps_view", "STEP"))
+
+    def execute(self, context):
+        p = prefs.addon_prefs(context)
+        if p is not None:
+            p.steps_view = pm.next_steps_view(getattr(p, "steps_view", "STEP"))
+        return {"FINISHED"}
+
+
+class COPILOT_OT_stop_speech(bpy.types.Operator):
+    """Stop speaking now. Speak answers stays on for the next answers"""
+
+    bl_idname = "copilot.stop_speech"
+    bl_label = "Stop speech"
+
+    def execute(self, context):
         stop_speaking()
         return {"FINISHED"}
 
@@ -973,6 +1070,10 @@ class COPILOT_OT_show_me(bpy.types.Operator):
 
     tab: bpy.props.StringProperty(name="Tab", default="")
 
+    @classmethod
+    def description(cls, context, properties):
+        return pm.show_me_description(getattr(properties, "tab", ""))
+
     def execute(self, context):
         area, space = _properties_space(context)
         if space is None:
@@ -1059,8 +1160,13 @@ CLASSES = [
     COPILOT_OT_settings,
     COPILOT_OT_refresh_status,
     COPILOT_OT_list_voices,
+    COPILOT_OT_test_voice,
     COPILOT_OT_new_chat,
     COPILOT_OT_stop,
+    COPILOT_OT_stop_speech,
+    COPILOT_OT_step_move,
+    COPILOT_OT_step_next,
+    COPILOT_OT_steps_view_cycle,
     COPILOT_OT_clear_session,
     COPILOT_OT_new_session,
     COPILOT_OT_use_session,

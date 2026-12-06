@@ -18,10 +18,13 @@ def ends_highlight(op_id):
     """True when an operator run means the learner did the step."""
     return bool(op_id) and not op_id.startswith(KEEP_PREFIXES)
 
-# Panel label text: the average character width and the room taken by the
-# box border, padding and the first line's icon, in pixels at scale 1.0.
-CHAR_PX = 7.0
-PANEL_MARGIN_PX = 48.0
+# Panel label text, in pixels at scale 1.0, from the V9 measure on Windows
+# (Blender 4.5.17, widget font 11 pt, 150 % and 100 %): real answer text is
+# 4.8 to 5.66 px a character (blf), so 6.0 keeps a margin; an icon label line
+# has 289 px of a 420 px sidebar at 150 %, so the category tabs, the box
+# border and padding and the first line's icon take 87 px.
+CHAR_PX = 6.0
+PANEL_MARGIN_PX = 88.0
 MIN_WRAP_CHARS = 10
 
 TAB_NAMES = {
@@ -165,18 +168,25 @@ def _latency(ms):
 
 
 def format_usage(reply):
-    """One line: source, latency, cost and tokens of a reply."""
+    """One line: source, latency, cost and tokens of a reply. A CLI
+    (subscription) answer and a router answer have no charge, so they have no
+    dollar value."""
     usage = reply.get("usage") or {}
     latency = _latency(float(usage.get("latency_ms") or 0.0))
     cost = usage.get("cost_usd")
+    if usage.get("access") == "cli":
+        tokens = "{} in / {} out".format(usage.get("input_tokens", 0),
+                                         usage.get("output_tokens", 0))
+        return "LLM {} · {} · {}".format(usage.get("model", "?"), latency, tokens)
+    if reply.get("source") != "llm":
+        # A router or shortcut answer never costs money: no dollar value.
+        return "{} · {}".format(reply.get("source", "?"), latency)
     if cost is None:
         cost_text = "cost unknown"
     elif cost == 0:
         cost_text = "$0"
     else:
         cost_text = "${:.4f}".format(cost)
-    if reply.get("source") != "llm":
-        return "{} · {} · {}".format(reply.get("source", "?"), latency, cost_text)
     tokens = "{} in / {} out".format(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
     if usage.get("reasoning_tokens"):
         tokens += " ({} reasoning)".format(usage["reasoning_tokens"])

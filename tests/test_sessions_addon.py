@@ -544,13 +544,15 @@ class SessionUiTest(unittest.TestCase):
                          "Busy · 1 waiting · 3 turns · 1,400 / 6,000 tokens · "
                          "compact at 70 % · TTFT last 1.05 s")
         layout = FakeLayout()
-        panel = self.panel.VIEW3D_PT_copilot()
+        panel = self.panel.VIEW3D_PT_copilot_details()
         panel.layout = layout
         with mock.patch.object(self.prefs, "addon_prefs",
                                return_value=types.SimpleNamespace(**self.sm.DEFAULTS)), \
                 mock.patch.object(self.panel, "panel_wrap_width", return_value=40):
             panel.draw(mock.MagicMock())
-        self.assertIn(sm.session_line(self.ops.STATE.sessions[0]), layout.kinds("label"))
+        # Details wraps the line to the panel width.
+        self.assertIn(sm.session_line(self.ops.STATE.sessions[0]),
+                      " ".join(layout.kinds("label")))
 
     def test_settings_show_the_codex_model_note(self):
         sessions = [{"session": "s2", "label": "Codex · gpt-5.6-luna", "state": "ready",

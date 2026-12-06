@@ -964,7 +964,224 @@ impl Router {
             part.as_deref(),
             direction,
         )
+        .map(|mut found| {
+            found.text = format_steps(&found.text);
+            found
+        })
     }
+}
+
+/// First words of a step: a clause that starts with one begins a new step.
+const ACTION_WORDS: &[&str] = &[
+    "press",
+    "hold",
+    "select",
+    "click",
+    "move",
+    "drag",
+    "hover",
+    "type",
+    "scroll",
+    "pick",
+    "choose",
+    "open",
+    "go",
+    "use",
+    "enter",
+    "set",
+    "add",
+    "release",
+    "switch",
+    "right-click",
+    "double-click",
+    "shift+click",
+    "ctrl+click",
+    "find",
+    "check",
+    "turn",
+    "change",
+    "rotate",
+    "scale",
+    "grab",
+    "slide",
+    "apply",
+    "save",
+    "delete",
+    "join",
+    "merge",
+    "fill",
+    "leave",
+    "exit",
+    "tap",
+    "give",
+    "name",
+    "start",
+    "keep",
+    "look",
+    "zoom",
+    "hide",
+    "show",
+    "snap",
+    "duplicate",
+    "render",
+    "put",
+    "drop",
+];
+
+/// Leading words that only join steps ("First press Tab", "then click").
+const JOIN_WORDS: &[&str] = &["first", "then", "and"];
+
+fn strip_joins(clause: &str) -> &str {
+    let mut clause = clause.trim();
+    loop {
+        let lower = clause.to_lowercase();
+        let Some(word) = JOIN_WORDS
+            .iter()
+            .find(|w| lower.starts_with(*w) && lower[w.len()..].starts_with([' ', ':']))
+        else {
+            return clause;
+        };
+        clause = clause[word.len()..].trim_start_matches([' ', ':']);
+    }
+}
+
+fn is_action(clause: &str) -> bool {
+    let first = clause
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    ACTION_WORDS.contains(&first.trim_end_matches([',', '.', ':']))
+}
+
+/// Splits `text` at each separator outside brackets; the ". " of a list
+/// number ("4. ") does not split.
+fn split_top(text: &str, seps: &[&str]) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < text.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            if let Some(sep) = seps.iter().find(|sep| text[i..].starts_with(**sep)) {
+                // "4. " that starts a part is a list number, not a sentence end.
+                let list_number = sep.starts_with('.')
+                    && i > start
+                    && text[start..i].trim().bytes().all(|b| b.is_ascii_digit());
+                if !list_number {
+                    parts.push(text[start..i + sep.trim_end().len()].to_string());
+                    i += sep.len();
+                    start = i;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    parts.push(text[start..].to_string());
+    parts
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+fn as_step(clause: &str) -> String {
+    let clause = clause.trim().trim_end_matches([',', ':', '.', ';']).trim();
+    let mut chars = clause.chars();
+    let first = chars
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
+    format!("{first}{}.", chars.as_str())
+}
+
+/// Shapes a router answer as short numbered steps, one action each:
+/// "Extrude: Select faces, press E, click." becomes "Extrude:\n1. Select
+/// faces.\n2. Press E.\n3. Click.". A first sentence that is no action
+/// stays as an intro line. Text with fewer than 2 actions, or that is
+/// numbered already, stays as it is.
+pub fn format_steps(text: &str) -> String {
+    let text = text.trim();
+    if text.starts_with("1. ") || text.contains("\n1. ") {
+        return text.to_string();
+    }
+    let (mut head, body) = match text.split_once(": ") {
+        Some((before, after))
+            if !before.contains(['.', ','])
+                && before.split_whitespace().count() <= 8
+                && before.starts_with(|c: char| c.is_uppercase()) =>
+        {
+            (Some(format!("{before}:")), after)
+        }
+        _ => (None, text),
+    };
+    let mut steps: Vec<String> = Vec::new();
+    for (n, sentence) in split_top(body, &[". "]).iter().enumerate() {
+        let sentence = sentence.trim_end_matches('.');
+        let opening = strip_joins(sentence);
+        if n == 0 && head.is_none() && (!is_action(opening) || sentence.contains(" works in ")) {
+            head = Some(format!("{sentence}."));
+            continue;
+        }
+        if let (Some(rest), Some(last)) = (sentence.strip_prefix("Or "), steps.last_mut()) {
+            // "Or click one": another way to do the step before.
+            last.pop();
+            last.push_str(", or ");
+            last.push_str(rest);
+            last.push('.');
+            continue;
+        }
+        let clauses = split_top(sentence, &[", ", ": ", "; "]);
+        if sentence.starts_with("To ") || !clauses.iter().any(|c| is_action(strip_joins(c))) {
+            // A note ("Ctrl+S again saves over it") is a line of its own.
+            steps.push(as_step(sentence));
+            continue;
+        }
+        let mut lead = String::new();
+        for (k, raw) in clauses.iter().enumerate() {
+            let clause = strip_joins(raw);
+            if clause.is_empty() {
+                continue;
+            }
+            if is_action(clause) {
+                let step = if lead.is_empty() {
+                    clause.to_string()
+                } else {
+                    format!("{lead}{clause}")
+                };
+                steps.push(as_step(&step));
+                lead.clear();
+            } else if k == 0 || !lead.is_empty() || steps.is_empty() {
+                // A lead-in ("The first time,") goes with the next action.
+                lead.push_str(raw.trim().trim_end_matches(';'));
+                lead.push(' ');
+            } else if let Some(last) = steps.last_mut() {
+                // Not an action ("then Z"): it stays with the step, in its own words.
+                last.pop();
+                last.push_str(", ");
+                last.push_str(raw.trim().trim_end_matches([',', ':', '.', ';']));
+                last.push('.');
+            }
+        }
+    }
+    if steps.len() < 2 {
+        return text.to_string();
+    }
+    let mut out = head.map(|h| vec![h]).unwrap_or_default();
+    out.extend(
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{}. {s}", i + 1)),
+    );
+    out.join("\n")
 }
 
 /// Words that say nothing about the action; [`Router::suggest`] skips them.
