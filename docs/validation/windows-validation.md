@@ -163,3 +163,73 @@ The v2 router intents from the first demo's findings (F1–F3, F8) answered ever
 6. V6: long answers push Send and Listen out of the visible panel.
 7. V7: subscription answers show a dollar cost.
 8. V8: an LLM answer is first heard 9.4 s after Listen; a voice answer of 6 steps is about 45 s of speech.
+
+## Panel UX check (Windows, 150 %)
+
+Date: 2026-12-06. Branch `feat/panel-ux`. The check covers the reworked panel (icon toolbar, History and Details sub-panels) and the user feedback 1–6 of the same day.
+
+### Setup
+
+1. Built `copilot-cli.exe` (release, `x86_64-pc-windows-gnu`) and the addon zip from this branch.
+2. Installed both into the portable Blender 4.5.17 in the gitignored `.blender/` folder, with its own temporary user config. The user's own Blender preferences were not touched.
+3. Listen input file: empty (checked in the saved preferences and in shot 13).
+4. Resolution: `system.ui_scale` 1.5 (150 %), window maximized at 3440 × 1334, sidebar 420 px wide.
+5. LLM: Anthropic (Claude) through the Claude Code subscription (CLI access), model haiku. No API key was set.
+
+### Method
+
+The desktop was in use during the check. So Blender ran with `--enable-event-simulate`: it ignores real input and sends no input to other windows.
+
+- Questions were sent with the ask operator through a file command channel.
+- Clicks and hovers were simulated events at positions relative to the sidebar: History, Details, the gear, the tooltips, Stop speech and the Voice drop-down.
+- Screenshots came from Blender's own framebuffer (`screen.screenshot`), so windows on top did not show.
+
+### Screenshots
+
+All in [panel-ux/](panel-ux/).
+
+| Shot | State |
+|---|---|
+| 01-first-start | First start: toolbar, input row, Details closed |
+| 02-short-answer | Router answer "how do I extrude?", step view at 1/5 |
+| 03a / 03b / 03c | "how do I select a face?" (LLM guide) in the Step, List and Both views |
+| 04-guide-step-2 | The same guide after Next, at step 2: the current step is in front, the done step is dim under it |
+| 05-d08-guide-and-long-answer | d08: a guide plus the long LLM answer; the input row is still row 2 |
+| 06-history-open | History (4) open: the older router answers, same step style |
+| 07-details-open | Details open: session drop-down, session line, Memory, totals |
+| 08-tooltips | Tooltips of the 11 icon buttons |
+| 09-after-stop-speech | The toolbar after Stop speech: the button is gone, Speak answers stays on |
+| 10-key-caps-150 / -100 | Alt+A, Ctrl+Shift+Z, Shift+D, Ctrl+B, F12, Esc, Numpad 1 at 150 % and 100 % |
+| 11-settings | The Settings popup |
+| 12-voice-fallback-details | Details with the note for a voice that is not installed |
+| 13-voice-settings / 14-voice-list | The Voice row in Settings and its drop-down |
+
+### Checks
+
+| Check | Result | How |
+|---|---|---|
+| Every icon button shows its tooltip | Pass | Hovered 11 controls: Listen, Speak answers, Stop speech, Ask here, Clear highlight, New chat, Settings, Send, Next, Stop guide, Steps view (shot 08) |
+| The input row stays in view | Pass | The input row is row 2 in every shot, also with a long answer (05) and History open (06) |
+| Text to speech can be turned off | Pass | Speak answers off: `speak_id` None, queue dropped. Stop speech clicked: `speak_id` 17 → None, Speak answers still on |
+| No dollar value on subscription answers | Pass | LLM meta, Details totals, Settings totals and router meta show no `$` (05, 06, 07, 11) |
+| No Markdown marks | Pass | No `**`, `#` or backticks in any answer |
+| No addon JSON or code block | Pass | The "how do I select a face?" answer shows only the steps (03a) |
+| Key caps do not overlap | Pass | Text caps (Alt, Ctrl, Esc, F12, numpad) get room at 150 % and 100 % (10) |
+| Step, List and Both views | Pass | The cycle button goes Step → List → Both → Step; its tooltip names the next view (03a–c, 08) |
+| Voice choice | Pass | The drop-down lists System default, then the 23 SAPI voices. Zira spoke Test voice. A gone voice (Hazel) fell back to the default with a note. Clicking System default stored an empty name (12–14) |
+
+### Bugs found and fixed
+
+1. `separator_spacer()` in the toolbar broke the sidebar layout: Send was gone and the rows after it were indented. Fix: left and right sub-rows.
+2. The Settings popup and the Preferences page showed `$0.0000` in the totals of a subscription session. Fix: they use the same subscription rule as the panel.
+3. Router answers showed "· $0". Fix: a router answer shows no cost, because it never costs money.
+4. Feedback 5: the A cap of Alt+A drew over the Alt cap. Blender draws a text key cap wider than its icon slot. Fix: a text cap gets room after it.
+
+### Why the two step views differed (feedback 4)
+
+Before this change, the model output chose the view. The panel used the one-step guide only when a reply carried a guide steps block: the LLM for "how do I select a face?" and router recipes like "make it pointy". Other answers with steps showed as a numbered list. Now every answer with 2 or more numbered steps gets the Step, List and Both views. Step is the default, and the choice is kept in the preferences.
+
+### Seen, not changed
+
+- The Details header says "1 turns" for one turn.
+- The session turn count stays after New chat, because New chat keeps the session.
