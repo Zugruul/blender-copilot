@@ -725,8 +725,9 @@ class COPILOT_OT_settings(bpy.types.Operator):
         if p is None:
             self.layout.label(text="The addon preferences are not available.", icon="ERROR")
             return
+        shown = pm.shown_session(STATE.sessions, STATE.session)
         prefs.draw_settings(self.layout, p, STATE.status, STATE.totals, STATE.voices,
-                            sessions=STATE.sessions)
+                            sessions=STATE.sessions, subscription=pm.is_subscription(shown))
 
     def execute(self, context):
         return {"FINISHED"}

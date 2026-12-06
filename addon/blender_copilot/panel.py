@@ -16,10 +16,7 @@ WIDE_CAP_ROOM = 1.6
 
 def _shown_session(state):
     """The session that asks go to: the chosen one, else the active one."""
-    for item in state.sessions:
-        if item.get("session") == state.session:
-            return item
-    return next((item for item in state.sessions if item.get("active")), None)
+    return pm.shown_session(state.sessions, state.session)
 
 
 def _asks(state):

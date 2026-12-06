@@ -521,6 +521,14 @@ def memory_line(memory):
         memory.get("turns", 0), memory.get("tokens", 0), memory.get("budget", 0))
 
 
+def shown_session(sessions, chosen):
+    """The session that asks go to: the chosen one, else the active one."""
+    for item in sessions or ():
+        if item.get("session") == chosen:
+            return item
+    return next((item for item in sessions or () if item.get("active")), None)
+
+
 def is_subscription(info):
     """True when the session runs on a subscription CLI (no charge per answer)."""
     return ((info or {}).get("backend") or {}).get("access") == "cli"

@@ -162,7 +162,10 @@ class CopilotPreferences(bpy.types.AddonPreferences):
     def draw(self, context):
         from . import operators
 
-        draw_settings(self.layout, self, operators.STATE.status, operators.STATE.totals)
+        state = operators.STATE
+        shown = operators.pm.shown_session(state.sessions, state.session)
+        draw_settings(self.layout, self, state.status, state.totals,
+                      subscription=operators.pm.is_subscription(shown))
 
 
 def _lines(col, lines):
@@ -170,7 +173,7 @@ def _lines(col, lines):
         col.label(text=text, icon="CHECKMARK" if ok else "ERROR")
 
 
-def draw_settings(layout, p, status, totals, voices=None, sessions=None):
+def draw_settings(layout, p, status, totals, voices=None, sessions=None, subscription=False):
     """The Settings popup and the Preferences page: p is the preferences."""
     box = layout.box()
     col = box.column(align=True)
@@ -190,7 +193,8 @@ def draw_settings(layout, p, status, totals, voices=None, sessions=None):
             col.label(text=sm.setx_help(var), icon="BLANK1")
     col.label(text="Keys come only from environment variables; Copilot never stores them.")
     col.label(text="Without a key, shortcut answers still work.")
-    line = sm.totals_line(totals)
+    # A subscription has no charge per answer: no dollar value (V7).
+    line = sm.totals_line(totals, subscription=subscription)
     if line:
         col.label(text=line)
 
