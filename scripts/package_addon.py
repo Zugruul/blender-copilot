@@ -53,6 +53,9 @@ def build_zip(addon_dir, out_dir):
         for source, rel in _sources(addon_dir):
             info = zipfile.ZipInfo("{}/{}".format(package, rel), date_time=ZIP_DATE)
             info.compress_type = zipfile.ZIP_DEFLATED
+            # ZipInfo takes create_system from the host (0 on Windows): fix it to
+            # Unix, which also matches the Unix mode in external_attr.
+            info.create_system = 3
             info.external_attr = 0o644 << 16
             with open(source, "rb") as f:
                 zf.writestr(info, f.read())

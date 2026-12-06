@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -60,6 +61,15 @@ class PackageAddonTest(unittest.TestCase):
         first = package_addon.build_zip(ADDON_DIR, os.path.join(self.tmp.name, "a"))
         second = package_addon.build_zip(ADDON_DIR, os.path.join(self.tmp.name, "b"))
         with open(first, "rb") as f1, open(second, "rb") as f2:
+            self.assertEqual(f1.read(), f2.read())
+
+    def test_zip_is_the_same_on_windows_and_unix(self):
+        # zipfile.ZipInfo sets create_system from sys.platform (0 on Windows,
+        # 3 on Unix), so a Windows build gave other bytes.
+        unix = package_addon.build_zip(ADDON_DIR, os.path.join(self.tmp.name, "unix"))
+        with mock.patch.object(sys, "platform", "win32"):
+            windows = package_addon.build_zip(ADDON_DIR, os.path.join(self.tmp.name, "win"))
+        with open(unix, "rb") as f1, open(windows, "rb") as f2:
             self.assertEqual(f1.read(), f2.read())
 
 
