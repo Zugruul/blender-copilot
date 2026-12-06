@@ -10,6 +10,7 @@
   2. The router had no intent for "make the cube smoother". The question went to the LLM.
   3. A zip made on Windows had other bytes than a zip made on Linux.
 - 4 README steps were wrong or unclear. The README is fixed.
+- Newbie demo (a low-poly jewel from the default cube, video recorded): the router answered 5 of 18 beginner questions; 13 got the no-key message; 11 steps were off-copilot. The jewel was finished. 8 findings for v2 are in [v2-findings.md](v2-findings.md).
 
 ## How the steps were done
 
@@ -52,3 +53,51 @@
 
 - The router answers repeat the key ("Extrude: press E. Select faces or edges, press E, …"). This is not wrong, but it uses panel space.
 - The no-key message does not say how to set the key on Windows (`setx`, then restart Blender). The README troubleshooting table says it.
+
+## Newbie demo
+
+A learner builds a low-poly jewel from the default cube in the GUI Blender on Windows. Before each step the learner asks the Copilot panel in plain beginner words, then does only what the copilot says. A step that the copilot could not answer is marked **off-copilot**: the learner then used a menu, a button or a tooltip that a beginner can find alone.
+
+- Video: [newbie-jewel-demo.mp4](newbie-jewel-demo.mp4), 13:20, 1920x770 (the Blender window is 3440x1379, scaled to 1920 wide), 30 fps (constant; gdigrab caught about 20 fps, ffmpeg repeats frames), H.264 yuv420p, CRF 30, 8.2 MB. Recorded with a portable ffmpeg 9.1 (gyan.dev essentials build, SHA256 checked against the published `.sha256`) in the gitignored `.blender/tools/`.
+- Two parts of the video are a grey screen: 10:58–11:54 and 12:36–13:07. There the Blender file browser opened on the Windows user's Documents folder and showed private file names. The steps in those parts were: open the render window, Image > Save As, type the folder (first part), and File > Save, type the folder (second part).
+- Final file: [newbie-jewel.blend](newbie-jewel.blend) (9 vertices, 9 faces). Blender on Windows writes its default folder `C:\Users\<name>\Documents` into each .blend; the name was masked with `x` of the same length (`scripts/validation/redact_home.py`), and the file was checked to load.
+- Render: [newbie-jewel.png](newbie-jewel.png), Eevee, 1280x720, blue Base Color.
+- Input: all real mouse and keyboard input (`scripts/validation/win_gui.ps1`). No script changed the scene.
+- Timestamps are video times (mm:ss, ±2 s).
+- XAI_API_KEY was not set. Result: the router answered 5 of 18 questions; 13 got the no-key message; 11 steps were off-copilot.
+
+| # | Time | Question | Copilot answer (short) | Source | Followed? | Worked? |
+|---|---|---|---|---|---|---|
+| 1 | 00:24 | how do I change the shape of the cube? | No-key message ([shot](demo/d01.png)) | no-key | Off-copilot: header mode menu > Edit Mode (00:40) | Yes |
+| 2 | 00:51 | how do I look at it from the front? | No-key message | no-key | Off-copilot: View > Viewpoint > Front (01:06) | Yes |
+| 3 | 01:27 | how do I cut a ring around the middle? | No-key message | no-key | Off-copilot: hover the toolbar to read the tool name "Loop Cut" (01:46) | Yes (name found) |
+| 4 | 01:56 | how do I make a loop cut? | Loop cut: press Ctrl+R, hover an edge, click, slide, click. Label **Ctrl + R** ([shot](demo/d04.png)) | router | Yes: Ctrl+R on the side edge, click, click (02:14) | Yes |
+| 5 | 02:38 | how do I make the middle ring bigger? | No-key message | no-key | No; asked again in other words | – |
+| 6 | 02:54 | how do I resize it? | Scale: press S, move the mouse, type a number for an exact factor. Label **S** | router | Yes: S, 1.5, Enter (03:10) | Yes: the girdle is wider |
+| 7 | 03:24 | how do I pick only the bottom corners? | No-key message | no-key | Off-copilot: X-ray button, box drag around the bottom corners (03:42) | Yes |
+| 8 | 04:21 | how do I make it pointy at the bottom? | No-key message | no-key | No; asked again with "merge" (a Mesh menu word) | – |
+| 9 | 04:37 | how do I merge these corners into one point? | Merge vertices: press M, pick At Center. Ring on the bottom corners, label **M** ([shot](demo/d09.png)) | router | Yes: M > At Center (04:53) | Yes: the bottom is a point |
+| 10 | 05:17 | how do I move the point down? | Move (grab): press G, press X, Y or Z to lock an axis. Label **G** | router | Yes: G, Z, -0.6, Enter (05:34) | Yes (the first try moved 0 because of a helper input error, not the copilot) |
+| 11 | 06:09 | how do I select the top? | No-key message | no-key | Off-copilot: box drag around the top corners (06:25) | Yes |
+| 12 | 06:27 | how do I make the top smaller? | No-key message ([shot](demo/d12.png)) | no-key | Used the earlier copilot answer of Q6: S, 0.6, Enter (06:44) | Yes: the crown table is smaller |
+| 13 | 06:59 | how do I leave edit mode? | Switch between Object Mode and Edit Mode: press Tab. Label **Tab** | router | Yes: Tab (07:16). Off-copilot: X-ray button off | Yes |
+| 14 | 07:20 | how do I make the faces look flat? | No-key message | no-key | Off-copilot: Object > Shade Flat (07:36) | Yes |
+| 15 | 07:48 | how do I give it a color? | No-key message | no-key | Off-copilot: Material tab > Base Color, Hex 1E6FE8 (08:05) | Yes |
+| 16 | 08:41 | how do I take a picture of my gem? | No-key message | no-key | Off-copilot: Output tab 1280x720, Render > Render Image (08:58) | Yes |
+| 17 | 10:40 | how do I save the picture? | No-key message | no-key | Off-copilot: F11, Image > Save As (11:00, grey part) | Yes |
+| 18 | 12:21 | how do I save my work? | No-key message | no-key | Off-copilot: File > Save, Ctrl+S (12:41, grey part) | Yes |
+
+End state: [final screenshot](demo/d19-final.png) and [render](newbie-jewel.png).
+
+### Findings for v2
+
+The full list, with evidence and suggested fixes, is in [v2-findings.md](v2-findings.md). Short form:
+
+1. F1: the router needs the phrase words next to each other: "make the top smaller" (06:27) and "make the middle ring bigger" (02:38) missed "make smaller" / "make bigger".
+2. F2: no beginner words for existing intents: "change the shape" (00:24), "cut a ring" (01:27), "pointy" (04:21).
+3. F3: missing intents: front view, select a part, shade flat, material color, render, save render, save file (00:51 to 12:21).
+4. F4: with no key, a missed question gets only the no-key message (13 of 18), and no "did you mean".
+5. F5: Edit Mode answers say "select" but not how.
+6. F6: the 8 s highlight is gone before the step is done (04:53).
+7. F7: answers repeat the key ("press S. Press S").
+8. F8: Move answers do not map "down" to Z or tell to type a number (05:17).
