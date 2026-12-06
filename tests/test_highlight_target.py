@@ -52,8 +52,20 @@ class PlanHighlightTest(unittest.TestCase):
                       {"kind": "key", "keys": "E"}, {"kind": "properties_tab", "tab": 5}, "x"):
             self.assertEqual(plan_highlight(value), empty, value)
 
-    def test_clear_after_8_s(self):
-        self.assertEqual(highlight_target.CLEAR_AFTER_S, 8.0)
+    def test_highlight_stays_up_to_30_s(self):
+        # Finding F6: 8 s was gone before the learner opened the menu.
+        self.assertEqual(highlight_target.CLEAR_AFTER_S, 30.0)
+
+    def test_selection_view_and_mode_operators_keep_the_highlight(self):
+        for op_id in ("VIEW3D_OT_select", "VIEW3D_OT_select_box", "MESH_OT_select_all",
+                      "MESH_OT_select_mode", "OBJECT_OT_editmode_toggle", "OBJECT_OT_mode_set",
+                      "VIEW3D_OT_view_axis", "VIEW3D_OT_toggle_xray", "WM_OT_call_menu", ""):
+            self.assertFalse(highlight_target.ends_highlight(op_id), op_id)
+
+    def test_an_editing_operator_ends_the_highlight(self):
+        for op_id in ("MESH_OT_merge", "TRANSFORM_OT_resize", "MESH_OT_extrude_region_move",
+                      "OBJECT_OT_shade_flat", "MESH_OT_loopcut_slide"):
+            self.assertTrue(highlight_target.ends_highlight(op_id), op_id)
 
 
 class FormatTest(unittest.TestCase):

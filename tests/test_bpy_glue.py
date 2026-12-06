@@ -360,6 +360,36 @@ class BpyGlueTest(unittest.TestCase):
         hl.clear()
         self.assertEqual(hl.STATE.handles, [])
 
+    def _ops(self, *ids):
+        ops = []
+        for op_id in ids:
+            op = mock.MagicMock()
+            op.bl_idname = op_id
+            ops.append(op)
+        self.bpy.context.window_manager.operators = ops
+        return ops
+
+    def test_an_editing_operator_after_the_answer_clears_the_highlight(self):
+        hl = self.highlight
+        ops = self._ops("MESH_OT_select_all")
+        hl.apply({"kind": "viewport_point", "keys": ["M"]})
+        self.bpy.app.timers.register.assert_any_call(hl._watch_tick,
+                                                     first_interval=hl.WATCH_INTERVAL_S)
+        self._ops(*[o.bl_idname for o in ops], "VIEW3D_OT_select")
+        self.assertEqual(hl._watch_tick(), hl.WATCH_INTERVAL_S)
+        self.assertIsNotNone(hl.STATE.plan)
+        self._ops("MESH_OT_select_all", "VIEW3D_OT_select", "MESH_OT_merge")
+        self.assertIsNone(hl._watch_tick())
+        self.assertIsNone(hl.STATE.plan)
+
+    def test_the_watch_timer_is_removed_with_the_highlight(self):
+        hl = self.highlight
+        self._ops()
+        hl.apply({"kind": "viewport_point", "keys": ["E"]})
+        self.bpy.app.timers.is_registered.side_effect = lambda fn: fn is hl._watch_tick
+        hl.clear()
+        self.bpy.app.timers.unregister.assert_any_call(hl._watch_tick)
+
     def test_pulse_tick_stops_after_the_highlight(self):
         hl = self.highlight
         hl.STATE.plan = None
