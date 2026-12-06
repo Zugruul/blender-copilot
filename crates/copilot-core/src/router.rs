@@ -10,7 +10,8 @@
 //! words ("top", "bottom", ...) and filler words ("it", "this", ...) may sit
 //! there. When the words are found but the gap holds any other word, the
 //! match is rejected and blocks the router (the question goes to the LLM),
-//! unless an exact phrase of another intent spans the same tokens or more.
+//! unless an exact phrase (of any intent, its own too) spans the same tokens
+//! or more.
 //! A part word in the question fills the intent's part steps.
 //!
 //! "Ask Copilot about this": an empty question, "what is this", "what does
@@ -918,11 +919,10 @@ impl Router {
         let blocked = all.iter().any(|hits| {
             hits.rejected.iter().any(|loose| {
                 !all.iter().any(|other| {
-                    other.intent.id != hits.intent.id
-                        && other
-                            .accepted
-                            .iter()
-                            .any(|hit| hit.exact && hit.span.contains(loose))
+                    other
+                        .accepted
+                        .iter()
+                        .any(|hit| hit.exact && hit.span.contains(loose))
                 })
             })
         });
@@ -1373,5 +1373,41 @@ fn wrong_mode(intent: &Intent, context: &ContextSnapshot, steps: &str) -> Intent
         mode_ok: false,
         text,
         highlight,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Class sweep: a loose phrase that a change adds or widens must not
+    /// send an exact phrase of another intent to the LLM. Every exact phrase,
+    /// alone or in a question frame, routes to its own intent.
+    #[test]
+    fn every_exact_phrase_routes_to_its_own_intent_in_a_question_frame() {
+        let router = Router::new();
+        let context = ContextSnapshot {
+            mode: Mode::Object,
+            ..ContextSnapshot::default()
+        };
+        let mut wrong = Vec::new();
+        for intent in INTENTS {
+            let exact = intent
+                .phrases
+                .iter()
+                .copied()
+                .chain(intent.variants.iter().map(|v| v.phrase))
+                .filter(|phrase| !phrase.contains('~'));
+            for phrase in exact {
+                for frame in ["{}", "how do I {}?", "can you {} please"] {
+                    let question = frame.replace("{}", phrase);
+                    let got = router.route(&question, &context).map(|hit| hit.intent_id);
+                    if got != Some(intent.id) {
+                        wrong.push(format!("{question:?} gave {got:?}, not {}", intent.id));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
