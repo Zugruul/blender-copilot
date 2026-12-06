@@ -23,13 +23,14 @@ fn reply(d: Dispatch) -> Value {
     match d {
         Dispatch::Reply(r) => serde_json::to_value(r).unwrap(),
         Dispatch::Llm(job) => panic!("expected a reply, got the LLM for {:?}", job.question),
+        Dispatch::Voice(job) => panic!("expected a reply, got {job:?}"),
     }
 }
 
 fn job(d: Dispatch) -> LlmJob {
     match d {
         Dispatch::Llm(job) => job,
-        Dispatch::Reply(r) => panic!("expected the LLM path, got {r:?}"),
+        other => panic!("expected the LLM path, got {other:?}"),
     }
 }
 

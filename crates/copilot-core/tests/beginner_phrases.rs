@@ -120,11 +120,12 @@ fn beginner_rows_reach_their_intent() {
             // A stored router turn before the question.
             match dispatch(&session, &line(100 + n as u64, "how do I extrude", E)) {
                 Dispatch::Reply(_) => {}
-                Dispatch::Llm(_) => panic!("set-up turn went to the LLM"),
+                other => panic!("set-up turn did not get a reply: {other:?}"),
             }
         }
         let got = match dispatch(&session, &line(1, question, mode)) {
             Dispatch::Llm(_) => "llm".to_string(),
+            Dispatch::Voice(_) => "voice".to_string(),
             Dispatch::Reply(r) => {
                 let v = serde_json::to_value(r).unwrap();
                 v["intent"].as_str().unwrap_or("none").to_string()
@@ -172,7 +173,7 @@ fn every_newbie_demo_question_reaches_the_router_without_a_key() {
                     misses.push(format!("{question:?}: {}", v["text"]));
                 }
             }
-            Dispatch::Llm(_) => misses.push(format!("{question:?}: LLM job")),
+            other => misses.push(format!("{question:?}: {other:?}")),
         }
     }
     assert!(misses.is_empty(), "\n{}", misses.join("\n"));

@@ -16,7 +16,7 @@ fn session() -> Session {
 fn reply_json(d: Dispatch) -> Value {
     match d {
         Dispatch::Reply(r) => serde_json::to_value(r).unwrap(),
-        Dispatch::Llm(_) => panic!("expected an immediate reply"),
+        other => panic!("expected an immediate reply, got {other:?}"),
     }
 }
 
@@ -92,7 +92,7 @@ fn open_question_goes_to_the_llm_with_its_context() {
             assert_eq!(job.question, "how do I make a donut?");
             assert_eq!(job.context.mode, Mode::Other("SCULPT".into()));
         }
-        Dispatch::Reply(_) => panic!("expected the LLM path"),
+        other => panic!("expected the LLM path, got {other:?}"),
     }
 }
 
@@ -141,7 +141,7 @@ fn an_empty_question_with_a_button_is_accepted() {
             let button = job.context.button.unwrap();
             assert_eq!(button.tool.as_deref(), Some("builtin.cursor"));
         }
-        Dispatch::Reply(r) => panic!("expected the LLM path, got {r:?}"),
+        other => panic!("expected the LLM path, got {other:?}"),
     }
 
     // A button with nothing readable is like no button.
