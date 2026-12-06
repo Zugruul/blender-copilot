@@ -511,3 +511,28 @@ fn a_button_ask_is_remembered_with_a_question_that_names_the_button() {
     let follow = job(dispatch(&s, &ask_line(4, "and why?", "OBJECT")));
     assert_eq!(follow.history[0].question, "About the button: Foo Bar");
 }
+
+#[test]
+fn next_on_the_last_step_finishes_the_guide_as_done() {
+    let s = with_key();
+    let v = reply(dispatch(&s, &ask_line(1, "make it pointy", "EDIT_MESH")));
+    let id = guide_id(&v);
+    let total = v["guide"]["total"].as_u64().unwrap();
+    // A step far past the end only clamps to the last step.
+    let far = json!({"type": "guide_goto", "id": 2, "guide": id, "step": total + 5,
+                     "context": {"mode": "EDIT_MESH"}});
+    let v = reply(dispatch(&s, &far.to_string()));
+    assert_eq!(
+        (v["step"].as_u64(), v["done"].as_bool()),
+        (Some(total), Some(false))
+    );
+    // Next on the last step (step total + 1) ends it as done, not cancelled.
+    let next = json!({"type": "guide_goto", "id": 3, "guide": id, "step": total + 1,
+                      "context": {"mode": "EDIT_MESH"}});
+    let v = reply(dispatch(&s, &next.to_string()));
+    assert_eq!(v["done"], true);
+    assert_eq!(v["cancelled"], false);
+    assert!(v.get("stale").is_none());
+    let v = reply(dispatch(&s, &next.to_string()));
+    assert_eq!(v["stale"], true);
+}

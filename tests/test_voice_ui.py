@@ -282,5 +282,34 @@ class VoiceUiTest(unittest.TestCase):
         self.assertEqual(self.ops.STATE.voices, ["Zira", "David"])
 
 
+    # -- guide: Done on the last step (review round 1 finding 5) ---------------
+
+    def test_the_last_guide_step_shows_done_and_finishes_the_guide(self):
+        guide = {"id": "g1", "title": "Give it a color", "step": 3, "total": 3,
+                 "steps": [{"text": "a"}, {"text": "b"}, {"text": "c"}]}
+        self.ops.STATE.guide = guide
+        layout = FakeLayout()
+        with mock.patch.object(self.panel, "panel_wrap_width", return_value=40):
+            self.panel._draw_guide(layout, guide, 40)
+        self.assertIn("copilot.guide_done", layout.kinds("operator"))
+        self.assertNotIn("copilot.guide_next", layout.kinds("operator"))
+        with mock.patch.object(self.ops, "_guide_snapshot", return_value={}):
+            self.assertEqual(self.ops.COPILOT_OT_guide_done().execute(mock.MagicMock()),
+                             {"FINISHED"})
+        self.client.goto_step.assert_called_once_with("g1", 4, {})
+        self.ops._handle({"kind": "reply", "id": 7, "request": "guide_goto", "reply": {
+            "type": "guide_step", "guide": "g1", "step": 3, "total": 3, "done": True,
+            "cancelled": False}})
+        self.assertIsNone(self.ops.STATE.guide)
+        self.assertEqual(self.ops.STATE.messages[-1]["text"], "Guide done: Give it a color")
+
+    def test_a_middle_guide_step_shows_next(self):
+        guide = {"id": "g1", "title": "t", "step": 2, "total": 3,
+                 "steps": [{"text": "a"}, {"text": "b"}, {"text": "c"}]}
+        layout = FakeLayout()
+        self.panel._draw_guide(layout, guide, 40)
+        self.assertIn("copilot.guide_next", layout.kinds("operator"))
+        self.assertNotIn("copilot.guide_done", layout.kinds("operator"))
+
 if __name__ == "__main__":
     unittest.main()
