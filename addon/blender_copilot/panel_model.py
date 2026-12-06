@@ -13,10 +13,11 @@ The older messages go to the History sub-panel and the session details to the
 Details sub-panel; both start closed.
 """
 
+import math
 import re
 
 from . import settings_model as sm
-from .highlight_target import wrap_text
+from .highlight_target import CHAR_PX, wrap_text
 
 ROLE_ICONS = {"you": "USER", "copilot": "LIGHT", "error": "ERROR"}
 
@@ -333,10 +334,21 @@ def step_view(text, highlight=None):
             "text": _short_text(clean, found)}
 
 
+# An icon or key-cap slot is 20 px at scale 1 (UI_UNIT_X), in characters of
+# the measured text width.
+SLOT_CHARS = 20 / CHAR_PX
+
+
+def step_prefix(n, view):
+    """The characters a step row's number, kind icon and key caps take."""
+    slots = (1 if view["kind"] else 0) + sum(cap_width(cap) for group in view["caps"]
+                                              for cap in group)
+    return (3 if n is not None else 0) + math.ceil(slots * SLOT_CHARS)
+
+
 def _step_rows(n, view, width, state="plain"):
     """A step row, then the rest of its text as indented lines."""
-    prefix = (3 if n is not None else 0) + (3 if view["kind"] else 0) \
-        + 3 * sum(cap_width(cap) for group in view["caps"] for cap in group)
+    prefix = step_prefix(n, view)
     lines = wrap_text(view["text"], max(width - prefix, 10)) if view["text"] else []
     first = lines[0] if lines else ""
     rest = " ".join(lines[1:])

@@ -18,10 +18,13 @@ def ends_highlight(op_id):
     """True when an operator run means the learner did the step."""
     return bool(op_id) and not op_id.startswith(KEEP_PREFIXES)
 
-# Panel label text: the average character width and the room taken by the
-# box border, padding and the first line's icon, in pixels at scale 1.0.
-CHAR_PX = 7.0
-PANEL_MARGIN_PX = 48.0
+# Panel label text, in pixels at scale 1.0, from the V9 measure on Windows
+# (Blender 4.5.17, widget font 11 pt, 150 % and 100 %): real answer text is
+# 4.8 to 5.66 px a character (blf), so 6.0 keeps a margin; an icon label line
+# has 289 px of a 420 px sidebar at 150 %, so the category tabs, the box
+# border and padding and the first line's icon take 87 px.
+CHAR_PX = 6.0
+PANEL_MARGIN_PX = 88.0
 MIN_WRAP_CHARS = 10
 
 TAB_NAMES = {
