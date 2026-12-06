@@ -1,0 +1,80 @@
+//! The three limits of a streaming turn: time to the first token, the gap
+//! between deltas and the total. The clock starts when the question goes to
+//! the CLI, so time in the ask queue never counts.
+
+use std::time::{Duration, Instant};
+
+use crate::backend::Limits;
+
+/// How long a backend waits for the turn's end after it sent an interrupt
+/// for a time-out, before it kills the process.
+pub(crate) const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
+
+/// The longest single wait, so the Stop flag is seen quickly.
+pub(crate) const TICK: Duration = Duration::from_millis(50);
+
+/// The clock of one turn.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TurnClock {
+    limits: Limits,
+    start: Instant,
+    first: Option<Instant>,
+    last: Instant,
+}
+
+impl TurnClock {
+    /// Starts the clock now.
+    pub(crate) fn start(limits: Limits) -> TurnClock {
+        let now = Instant::now();
+        TurnClock {
+            limits,
+            start: now,
+            first: None,
+            last: now,
+        }
+    }
+
+    /// A delta came.
+    pub(crate) fn delta(&mut self) {
+        let now = Instant::now();
+        self.first.get_or_insert(now);
+        self.last = now;
+    }
+
+    /// Milliseconds from the start to the first delta.
+    pub(crate) fn ttft_ms(&self) -> Option<f64> {
+        self.first
+            .map(|f| f.duration_since(self.start).as_secs_f64() * 1000.0)
+    }
+
+    /// Milliseconds since the start.
+    pub(crate) fn total_ms(&self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// The next wait (at most [`TICK`]), or the limit that ran out.
+    pub(crate) fn wait(&self) -> Result<Duration, &'static str> {
+        let now = Instant::now();
+        let total = (self.start + self.limits.total).saturating_duration_since(now);
+        if total.is_zero() {
+            return Err("total");
+        }
+        let phase = match self.first {
+            None => {
+                let left = (self.start + self.limits.first_token).saturating_duration_since(now);
+                if left.is_zero() {
+                    return Err("first token");
+                }
+                left
+            }
+            Some(_) => {
+                let left = (self.last + self.limits.gap).saturating_duration_since(now);
+                if left.is_zero() {
+                    return Err("gap");
+                }
+                left
+            }
+        };
+        Ok(total.min(phase).min(TICK))
+    }
+}

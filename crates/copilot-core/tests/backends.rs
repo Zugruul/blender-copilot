@@ -95,7 +95,11 @@ fn one_claude_process_answers_three_turns_with_deltas_cost_and_tokens() {
     assert_eq!(s.state(), SessionState::Cold);
     let (r1, d1) = send(&mut s, "how do I extrude?");
     let r1 = r1.unwrap();
-    assert!(r1.text.starts_with("Answer 1 to: how do I extrude?"), "{}", r1.text);
+    assert!(
+        r1.text.starts_with("Answer 1 to: how do I extrude?"),
+        "{}",
+        r1.text
+    );
     assert!(d1.contains("Answer 1"), "{d1}");
     assert!(r1.ttft_ms.is_some());
     assert!(!r1.stopped);
@@ -250,7 +254,9 @@ fn the_claude_summary_runs_in_a_second_short_lived_process() {
     assert!(summary.starts_with("SUMMARY"), "{summary}");
     let argvs = fake.argvs();
     assert_eq!(argvs.len(), 2);
-    assert!(argvs[1].windows(2).any(|w| w == ["--output-format", "json"]));
+    assert!(argvs[1]
+        .windows(2)
+        .any(|w| w == ["--output-format", "json"]));
     assert!(argvs[1].windows(2).any(|w| w == ["--tools", ""]));
     assert!(!fake.claude_turns().iter().any(|t| t.contains("SUMPROMPT")));
 }
@@ -366,7 +372,11 @@ fn a_codex_session_starts_a_locked_ephemeral_thread_and_streams_turns() {
     assert_eq!(s.model(), "gpt-6-luna");
     let (r, deltas) = send(&mut s, "how do I bevel?");
     let r = r.unwrap();
-    assert!(r.text.starts_with("Answer 1 to: how do I bevel?"), "{}", r.text);
+    assert!(
+        r.text.starts_with("Answer 1 to: how do I bevel?"),
+        "{}",
+        r.text
+    );
     assert!(deltas.contains("Answer 1"));
     assert_eq!(r.cost, Cost::Included);
     assert_eq!(r.context_tokens, 5100);
@@ -496,11 +506,7 @@ fn clear_starts_a_new_thread_in_the_same_app_server() {
     let r = send(&mut s, "two").0.unwrap();
     assert!(r.text.starts_with("Answer 1"), "{}", r.text);
     assert_eq!(fake.calls("thread/start").len(), 2);
-    let servers = fake
-        .argvs()
-        .iter()
-        .filter(|a| a[0] == "app-server")
-        .count();
+    let servers = fake.argvs().iter().filter(|a| a[0] == "app-server").count();
     assert_eq!(servers, 1);
 }
 
@@ -549,11 +555,7 @@ fn the_codex_summary_runs_in_a_second_short_lived_app_server() {
         .summarize("Summarize SUMPROMPT", "Q: one\nA: two")
         .unwrap();
     assert!(summary.starts_with("SUMMARY"), "{summary}");
-    let servers = fake
-        .argvs()
-        .iter()
-        .filter(|a| a[0] == "app-server")
-        .count();
+    let servers = fake.argvs().iter().filter(|a| a[0] == "app-server").count();
     assert_eq!(servers, 2);
     assert!(!fake.codex_turns()[0].contains("SUMPROMPT"));
 }
@@ -607,5 +609,8 @@ fn the_redactor_masks_keys_tokens_and_secrets() {
     }
     assert!(out.contains("MY_API_KEY=[redacted]"), "{out}");
     assert!(out.contains("use [redacted]"), "{out}");
-    assert_eq!(redact("press Ctrl+B to bevel", &[]), "press Ctrl+B to bevel");
+    assert_eq!(
+        redact("press Ctrl+B to bevel", &[]),
+        "press Ctrl+B to bevel"
+    );
 }

@@ -98,7 +98,12 @@ impl Fake {
         self.stdin()
             .iter()
             .filter(|m| m["method"] == "turn/start")
-            .map(|m| m["params"]["input"][0]["text"].as_str().unwrap().to_string())
+            .map(|m| {
+                m["params"]["input"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
             .collect()
     }
 
