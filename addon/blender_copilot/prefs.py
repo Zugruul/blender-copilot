@@ -39,24 +39,35 @@ def _speak_changed(self, context):
 
 
 def _voice_items(self, context):
-    """The Voice drop-down items (Blender needs a kept reference)."""
+    """The Voice drop-down items. Blender keeps pointers into the list it
+    got last, so the list is replaced only when its content changes."""
     from . import operators
 
     items = sm.voice_items(operators.STATE.voices, getattr(self, "tts_voice", ""))
-    operators.STATE.voice_items = [(i, name, tip, n) for n, (i, name, tip) in enumerate(items)]
+    fresh = [(i, name, tip, n) for n, (i, name, tip) in enumerate(items)]
+    if fresh != operators.STATE.voice_items:
+        operators.STATE.voice_items = fresh
     return operators.STATE.voice_items
+
+
+def _voice_ids(self):
+    """The item ids, built without touching the kept item list."""
+    from . import operators
+
+    return [i for i, _, _ in sm.voice_items(operators.STATE.voices,
+                                             getattr(self, "tts_voice", ""))]
 
 
 def _voice_get(self):
     chosen = getattr(self, "tts_voice", "") or sm.VOICE_DEFAULT
-    ids = [item[0] for item in _voice_items(self, None)]
+    ids = _voice_ids(self)
     return ids.index(chosen) if chosen in ids else 0
 
 
 def _voice_set(self, value):
-    items = _voice_items(self, None)
-    if 0 <= value < len(items):
-        self.tts_voice = "" if items[value][0] == sm.VOICE_DEFAULT else items[value][0]
+    ids = _voice_ids(self)
+    if 0 <= value < len(ids):
+        self.tts_voice = "" if ids[value] == sm.VOICE_DEFAULT else ids[value]
 
 
 class CopilotPreferences(bpy.types.AddonPreferences):
