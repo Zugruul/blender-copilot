@@ -7,6 +7,7 @@ works in a real Blender.
 import importlib
 import os
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -46,7 +47,12 @@ class BpyGlueTest(unittest.TestCase):
     def _reset_state(self):
         self.operators.STATE.client = None
         self.operators.STATE.messages = []
+        self.operators.STATE.questions = {}
         self.operators.STATE.timer_running = False
+        self.operators.STATE.guide = None
+        self.operators.STATE.memory = None
+        self.operators.STATE.last_fingerprint = None
+        self.operators.STATE.last_snapshot = None
 
     def _client(self, events=(), pending=None, poll_error=None):
         client = mock.MagicMock()
@@ -131,6 +137,200 @@ class BpyGlueTest(unittest.TestCase):
         context = mock.MagicMock()
         context.preferences.addons.get.return_value = None
         self.assertEqual(self.prefs.core_path(context), "")
+
+
+    # -- v2: hotkey, button menu, New chat, Ask here --------------------------
+
+    def test_keymap_item_is_added_and_removed(self):
+        ops = self.operators
+        wm = self.bpy.context.window_manager
+        km = wm.keyconfigs.addon.keymaps.new.return_value
+        ops.register_keymap()
+        wm.keyconfigs.addon.keymaps.new.assert_called_once_with(name="Window", space_type="EMPTY")
+        km.keymap_items.new.assert_called_once_with("copilot.ask_here", "F1", "PRESS", alt=True)
+        ops.unregister_keymap()
+        km.keymap_items.remove.assert_called_once_with(km.keymap_items.new.return_value)
+        self.assertEqual(ops.STATE.keymaps, [])
+
+    def test_hotkey_falls_back_when_alt_f1_is_bound(self):
+        ops = self.operators
+        self.assertEqual(ops.choose_hotkey(set()), ("F1", {"alt": True}))
+        bound = {("F1", False, True, False)}
+        self.assertEqual(ops.choose_hotkey(bound), ("SLASH", {"ctrl": True, "alt": True}))
+
+    def test_button_menu_entry_is_added_and_removed(self):
+        ops = self.operators
+        menu = self.bpy.types.UI_MT_button_context_menu
+        ops.register_menu()
+        menu.append.assert_called_once_with(ops.draw_button_menu)
+        ops.unregister_menu()
+        menu.remove.assert_called_once_with(ops.draw_button_menu)
+
+    def test_button_menu_passes_the_tool_id(self):
+        ops = self.operators
+        layout = mock.MagicMock()
+        entry = types.SimpleNamespace()
+        layout.operator.return_value = entry
+        context = types.SimpleNamespace(
+            button_operator=types.SimpleNamespace(
+                bl_rna=types.SimpleNamespace(identifier="WM_OT_tool_set_by_id", name="Set Tool"),
+                name="builtin.bevel"),
+            button_prop=None, button_pointer=None)
+        ops.draw_button_menu(types.SimpleNamespace(layout=layout), context)
+        self.assertEqual(layout.operator.call_args[0][0], "copilot.explain_button")
+        self.assertEqual(entry.tool_id, "builtin.bevel")
+        self.assertEqual(entry.operator_id, "wm.tool_set_by_id")
+
+    def test_button_menu_without_a_button_adds_nothing(self):
+        ops = self.operators
+        layout = mock.MagicMock()
+        ops.draw_button_menu(types.SimpleNamespace(layout=layout), types.SimpleNamespace())
+        layout.operator.assert_not_called()
+
+    def test_new_chat_clears_and_sends_reset(self):
+        ops = self.operators
+        client = self._client()
+        ops.STATE.client = client
+        ops.STATE.messages = [{"role": "you", "text": "q", "meta": "", "show_me_tab": None}]
+        ops.STATE.questions = {4: "q"}
+        ops.STATE.guide = {"id": "g1", "step": 1, "total": 3, "steps": [], "title": "t"}
+        ops.STATE.memory = {"turns": 2, "tokens": 40, "budget": 1200}
+        result = ops.COPILOT_OT_new_chat().execute(mock.MagicMock())
+        self.assertEqual(result, {"FINISHED"})
+        self.assertEqual(ops.STATE.messages, [])
+        self.assertEqual(ops.STATE.questions, {})
+        self.assertIsNone(ops.STATE.guide)
+        self.assertIsNone(ops.STATE.memory)
+        client.drop_pending.assert_called_once_with()
+        client.reset.assert_called_once_with()
+
+    def _screen(self):
+        ns = types.SimpleNamespace
+        view = ns(type="VIEW_3D", ui_type="VIEW_3D", x=0, y=0, width=100, height=100,
+                  regions=[ns(type="WINDOW", x=0, y=0, width=100, height=100)])
+        props = ns(type="PROPERTIES", ui_type="PROPERTIES", x=100, y=0, width=60, height=100,
+                   regions=[ns(type="WINDOW", x=100, y=0, width=60, height=100)],
+                   spaces=ns(active=ns(context="OBJECT")))
+        return ns(areas=[view, props])
+
+    def test_ask_here_sends_the_hover_snapshot(self):
+        ops = self.operators
+        client = self._client()
+        client.ask.return_value = 9
+        context = types.SimpleNamespace(mode="OBJECT", screen=self._screen(), area=None,
+                                        window_manager=types.SimpleNamespace(operators=[]))
+        op = ops.COPILOT_OT_ask_here()
+        op.question = "what is this editor"
+        op.mouse_x = 120
+        op.mouse_y = 50
+        with mock.patch.object(ops, "_client", return_value=client):
+            self.assertEqual(op.execute(context), {"FINISHED"})
+        snap = client.ask.call_args[0][1]
+        self.assertEqual(snap["hover"]["area"], "PROPERTIES")
+        self.assertEqual(ops.STATE.last_snapshot["hover"]["area"], "PROPERTIES")
+        self.assertEqual(ops.STATE.questions[9], "what is this editor")
+
+    def test_explain_button_sends_an_empty_question_with_the_button(self):
+        ops = self.operators
+        client = self._client()
+        client.ask.return_value = 3
+        context = types.SimpleNamespace(mode="EDIT_MESH", screen=None, area=None)
+        op = ops.COPILOT_OT_explain_button()
+        op.operator_id = "wm.tool_set_by_id"
+        op.tool_id = "builtin.extrude_region"
+        op.prop_path = ""
+        op.label = "Extrude Region"
+        with mock.patch.object(ops, "_client", return_value=client):
+            op.execute(context)
+        question, snap = client.ask.call_args[0]
+        self.assertEqual(question, "")
+        self.assertEqual(snap["button"], {"operator": "wm.tool_set_by_id",
+                                          "tool": "builtin.extrude_region",
+                                          "prop": None, "label": "Extrude Region"})
+
+    # -- v2: memory line and guides --------------------------------------------
+
+    def _answer(self, request_id, **extra):
+        reply = {"type": "answer", "source": "router", "text": "t",
+                 "highlight": {"kind": "none"}, "usage": {"latency_ms": 0.1, "cost_usd": 0.0}}
+        reply.update(extra)
+        return {"kind": "reply", "id": request_id, "reply": reply}
+
+    def test_answer_sets_the_memory_line(self):
+        ops = self.operators
+        memory = {"turns": 3, "tokens": 410, "budget": 1200}
+        ops._handle(self._answer(1, memory=memory))
+        self.assertEqual(ops.STATE.memory, memory)
+        self.assertEqual(ops.memory_line(memory), "Memory: 3 turns · 410/1200 tokens")
+
+    def test_answer_with_a_guide_starts_the_guide_timer(self):
+        ops = self.operators
+        guide = {"id": "g1", "title": "Make a point", "step": 1, "total": 3,
+                 "steps": [{"text": "a", "highlight": {"kind": "none"}}] * 3}
+        ops._handle(self._answer(1, guide=guide))
+        self.assertEqual(ops.STATE.guide["id"], "g1")
+        self.bpy.app.timers.register.assert_any_call(ops._guide_tick,
+                                                     first_interval=ops.GUIDE_INTERVAL_S)
+
+    def test_guide_step_replies_update_the_guide(self):
+        ops = self.operators
+        ops.STATE.guide = {"id": "g1", "title": "t", "step": 1, "total": 3, "steps": []}
+        ops._handle({"kind": "reply", "id": 2, "reply": {
+            "type": "guide_step", "guide": "g1", "step": 2, "total": 3, "done": False}})
+        self.assertEqual(ops.STATE.guide["step"], 2)
+        ops._handle({"kind": "reply", "id": 3, "reply": {
+            "type": "guide_step", "guide": "g0", "step": 1, "total": 3, "done": False,
+            "stale": True}})
+        self.assertEqual(ops.STATE.guide["step"], 2)
+        ops._handle({"kind": "reply", "id": 4, "reply": {
+            "type": "guide_step", "guide": "g1", "step": 3, "total": 3, "done": True}})
+        self.assertIsNone(ops.STATE.guide)
+        self.assertEqual(ops.STATE.messages[-1]["text"], "Guide done: t")
+
+    def test_reset_done_adds_no_message(self):
+        ops = self.operators
+        ops._handle({"kind": "reply", "id": 5, "reply": {"type": "reset_done", "id": 5}})
+        self.assertEqual(ops.STATE.messages, [])
+
+    def test_back_and_next_send_guide_goto_and_stop_sends_cancel(self):
+        ops = self.operators
+        client = self._client()
+        ops.STATE.client = client
+        ops.STATE.guide = {"id": "g1", "title": "t", "step": 2, "total": 3, "steps": []}
+        snap = {"mode": "EDIT_MESH"}
+        with mock.patch.object(ops, "_guide_snapshot", return_value=snap):
+            ops.COPILOT_OT_guide_next().execute(mock.MagicMock())
+            client.goto_step.assert_called_with("g1", 3, snap)
+            ops.COPILOT_OT_guide_back().execute(mock.MagicMock())
+            client.goto_step.assert_called_with("g1", 1, snap)
+        ops.COPILOT_OT_guide_stop().execute(mock.MagicMock())
+        client.cancel_guide.assert_called_once_with("g1")
+
+    def test_guide_timer_sends_progress_only_on_a_fingerprint_change(self):
+        ops = self.operators
+        client = self._client()
+        ops.STATE.client = client
+        ops.STATE.guide = {"id": "g1", "title": "t", "step": 1, "total": 3, "steps": []}
+        a = {"mode": "OBJECT", "op_seq": 1}
+        b = {"mode": "EDIT_MESH", "op_seq": 1}
+        with mock.patch.object(ops, "_guide_snapshot", side_effect=[a, a, b]):
+            for _ in range(3):
+                self.assertEqual(ops._guide_tick(), ops.GUIDE_INTERVAL_S)
+        self.assertEqual([c[0][1] for c in client.progress.call_args_list], [a, b])
+
+    def test_guide_timer_stops_without_a_guide_and_never_raises(self):
+        ops = self.operators
+        self.assertIsNone(ops._guide_tick())
+        ops.STATE.client = self._client()
+        ops.STATE.guide = {"id": "g1", "title": "t", "step": 1, "total": 3, "steps": []}
+        with mock.patch.object(ops, "_guide_snapshot", side_effect=RuntimeError("no window")):
+            self.assertEqual(ops._guide_tick(), ops.GUIDE_INTERVAL_S)
+
+    def test_guide_snapshot_works_without_windows(self):
+        ops = self.operators
+        self.bpy.context.window_manager.windows = []
+        snap = ops._guide_snapshot()
+        self.assertIn("mode", snap)
 
 
 if __name__ == "__main__":
