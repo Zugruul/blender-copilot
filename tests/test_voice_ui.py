@@ -117,7 +117,7 @@ class VoiceUiTest(unittest.TestCase):
             self.ops._send(mock.MagicMock(), "how do I make a donut")
         self.client.ask.assert_called_once_with(
             "how do I make a donut", {"mode": "OBJECT"},
-            llm={"provider": "openai", "model": "gpt-6.1-terra"})
+            llm={"provider": "openai", "model": "gpt-6.1-terra", "access": "auto"})
 
     def test_status_and_totals_are_kept(self):
         status = {"type": "status", "providers": [], "stt": {"ready": False},

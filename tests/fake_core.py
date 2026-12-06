@@ -9,6 +9,16 @@ Usage: fake_core.py <mode>
   silent       pong; never answers an ask
   delayed      pong; each ask answered after 0.3 s
   slow_voice   pong; listen_stop answered after 0.3 s
+  stream       pong with the session features; each ask: 3 answer_delta
+               lines, then the answer
+  slow_stream  like stream, with 0.2 s between deltas (5 deltas)
+  queued       each ask: queued (position 1), 0.6 s with no line, then a
+               delta and the answer
+
+Every mode answers the session requests: configure -> configured,
+session_open -> session, session_list -> sessions, session_clear ->
+session_cleared, session_close -> session_closed, warm and warm_cancel ->
+session, stop -> stopping, cli_check -> cli_check.
 
 Every mode answers the voice and status requests like the real core with
 no voice tools problems: status, listen_start -> listening, listen_stop ->
@@ -58,6 +68,36 @@ VOICE = {
 }
 
 
+SESSIONS = {
+    "configure": lambda r: [{"type": "configured", "id": r["id"], "access": []}],
+    "session_open": lambda r: [{"type": "session", "id": r["id"], "session": "s1",
+                                "label": "Claude Code · haiku", "state": "warming",
+                                "existing": False}],
+    "session_list": lambda r: [{"type": "sessions", "id": r["id"], "sessions": [
+        {"session": "s1", "label": "Claude Code · haiku", "state": "ready", "active": True,
+         "backend": {"provider": "anthropic", "access": "cli"}, "model": "haiku",
+         "turns": 0, "queued": 0}]}],
+    "session_clear": lambda r: [{"type": "session_cleared", "id": r["id"],
+                                 "session": r["session"]}],
+    "session_close": lambda r: [{"type": "session_closed", "id": r["id"],
+                                 "session": r["session"]}],
+    "warm": lambda r: [{"type": "session", "id": r["id"], "session": r["session"],
+                        "label": "Claude Code · haiku", "state": "warming", "existing": True}],
+    "warm_cancel": lambda r: [{"type": "session", "id": r["id"], "session": r["session"],
+                               "label": "Claude Code · haiku", "state": "cold",
+                               "existing": True}],
+    "stop": lambda r: [{"type": "stopping", "id": r["id"], "ask": r["ask"], "found": True}],
+    "cli_check": lambda r: [{"type": "cli_check", "id": r["id"], "kind": r["kind"], "ok": True,
+                             "text": "OK", "ttft_ms": 600.0}],
+}
+
+STREAM_MODES = ("stream", "slow_stream", "queued")
+
+
+def delta(req, text):
+    send({"type": "answer_delta", "id": req["id"], "session": "s1", "text": text})
+
+
 def main():
     mode = sys.argv[1]
     held = []
@@ -65,8 +105,16 @@ def main():
         req = json.loads(line)
         kind = req["type"]
         if kind == "ping":
-            send({"type": "pong", "id": req.get("id"), "version": "0.2.0",
-                  "protocol": 1 if mode == "old" else 2, "min_protocol": 1})
+            pong = {"type": "pong", "id": req.get("id"), "version": "0.2.0",
+                    "protocol": 1 if mode == "old" else 2, "min_protocol": 1}
+            if mode in STREAM_MODES:
+                pong["features"] = ["stream", "sessions", "cli"]
+            send(pong)
+            continue
+        if kind in SESSIONS:
+            for reply in SESSIONS[kind](req):
+                reply["request"] = req
+                send(reply)
             continue
         if kind == "reset":
             send({"type": "reset_done", "id": req.get("id"), "request": req})
@@ -101,6 +149,20 @@ def main():
             answer(req)
         elif mode == "silent":
             pass
+        elif mode == "stream":
+            for text in ("Press ", "Tab. ", "Then E."):
+                delta(req, text)
+            answer(req)
+        elif mode == "slow_stream":
+            for _ in range(5):
+                time.sleep(0.2)
+                delta(req, "word ")
+            answer(req)
+        elif mode == "queued":
+            send({"type": "queued", "id": req["id"], "session": "s1", "position": 1})
+            time.sleep(0.6)
+            delta(req, "Done.")
+            answer(req)
 
 
 if __name__ == "__main__":
