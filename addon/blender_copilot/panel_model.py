@@ -184,6 +184,9 @@ _MOD_MOUSE = re.compile(r"\b(" + _MOD + r"(?:\+" + _MOD + r")*)\+(?:click|drag|s
 _PRESS = re.compile(r"\b(?:[Pp]ress|[Hh]old|[Tt]ap|[Hh]it)\s+(?:the\s+)?(" + _MOD + "|" + _KEY
                     + r")\b(?!\+)")
 _THEN = re.compile(r"\b(?:then|or)\s+(" + _KEY + r")\b(?![+\w])")
+# A number followed by one of these words is an amount, not a key.
+_AMOUNT = re.compile(r"\s*(?:units?|times|degrees?|°|%|seconds?|secs?|cm|mm|m|px|steps?)\b|\s*[°%]",
+                     re.IGNORECASE)
 _NAMED = {
     "TAB": "EVENT_TAB", "ENTER": "EVENT_RETURN", "RETURN": "EVENT_RETURN",
     "ESC": "EVENT_ESC", "ESCAPE": "EVENT_ESC", "SPACE": "EVENT_SPACEKEY",
@@ -221,6 +224,16 @@ def key_icon(key):
     return "EVENT_" + name
 
 
+def _digit_cap_before(found, pos):
+    """Whether the last cap before pos is a digit key ("Press 1 or 2")."""
+    before = [item for item in found if item[1] <= pos]
+    if not before:
+        return False
+    icons = max(before)[2]
+    return len(icons) == 1 and icons[0].endswith("KEY") and icons[0] != "EVENT_SPACEKEY" \
+        and icons[0][len("EVENT_"):-len("KEY")] in _DIGITS
+
+
 def _caps_found(text):
     """(start, end, icons) of each key, key combination and modifier+mouse."""
     found = []
@@ -234,8 +247,14 @@ def _caps_found(text):
         for m in pattern.finditer(text):
             if pattern is _THEN and not (pressed or found):
                 continue
+            key = m.group(1)
+            if key.isdigit() and _AMOUNT.match(text, m.end(1)):
+                continue  # "2 units", "2 seconds": an amount
+            if key.isdigit() and pattern is _THEN and m.group(0).lower().startswith("or") \
+                    and not _digit_cap_before(found, m.start()):
+                continue  # "move 1 or 2": a digit after "or" only after a digit key
             pressed = True
-            found.append((m.start(1), m.end(1), [key_icon(m.group(1))]))
+            found.append((m.start(1), m.end(1), [key_icon(key)]))
     found.sort()
     kept = []
     for item in found:
