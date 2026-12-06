@@ -32,12 +32,16 @@ def register():
         description="Ask how to do something in Blender",
         default="",
     )
+    operators.register_keymap()
+    operators.register_menu()
 
 
 def unregister():
     import bpy
 
     prefs, operators, panel, highlight = _modules()
+    operators.unregister_menu()
+    operators.unregister_keymap()
     highlight.clear()
     operators.shutdown()
     for cls in reversed(prefs.CLASSES + operators.CLASSES + panel.CLASSES):

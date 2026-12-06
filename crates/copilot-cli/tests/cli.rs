@@ -81,3 +81,66 @@ fn bad_arguments_give_usage_and_exit_code_2() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage"));
 }
+
+fn serve(lines: &[String]) -> Vec<Value> {
+    let mut child = bin()
+        .args(["serve", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for line in lines {
+            writeln!(stdin, "{line}").unwrap();
+        }
+    }
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn serve_keeps_memory_until_reset() {
+    let ask = |id: u64, q: &str| {
+        serde_json::json!({"v": 2, "id": id, "type": "ask", "question": q,
+                           "context": {"mode": "EDIT_MESH"}})
+        .to_string()
+    };
+    let lines = serve(&[
+        r#"{"type":"ping","id":1}"#.to_string(),
+        ask(2, "how do I extrude?"),
+        ask(3, "how do I bevel?"),
+        r#"{"type":"reset","id":4}"#.to_string(),
+        ask(5, "how do I inset?"),
+    ]);
+    assert_eq!(lines[0]["protocol"], 2);
+    assert_eq!(lines[1]["memory"]["turns"], 1);
+    assert_eq!(lines[2]["memory"]["turns"], 2);
+    assert_eq!(lines[3]["type"], "reset_done");
+    assert_eq!(lines[4]["memory"]["turns"], 1);
+}
+
+#[test]
+fn serve_runs_a_guide_with_progress_and_goto() {
+    let lines = serve(&[
+        r#"{"v":2,"id":1,"type":"ask","question":"make it pointy","context":{"mode":"OBJECT"}}"#
+            .to_string(),
+        r#"{"type":"progress","id":2,"guide":"g1","context":{"mode":"EDIT_MESH","select_mode":["VERT"],"edit_counts":{"verts":8,"edges":12,"faces":6}}}"#
+            .to_string(),
+        r#"{"type":"guide_goto","id":3,"guide":"g1","step":3,"context":{"mode":"EDIT_MESH"}}"#
+            .to_string(),
+        r#"{"type":"guide_cancel","id":4,"guide":"g1"}"#.to_string(),
+    ]);
+    assert_eq!(lines[0]["guide"]["id"], "g1");
+    assert_eq!(lines[0]["guide"]["total"], 3);
+    assert_eq!(lines[1]["type"], "guide_step");
+    assert_eq!(lines[1]["step"], 2);
+    assert_eq!(lines[2]["step"], 3);
+    assert_eq!(lines[3]["cancelled"], true);
+}

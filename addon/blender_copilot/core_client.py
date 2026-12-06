@@ -16,8 +16,15 @@ import sys
 import threading
 import time
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 REPLY_TIMEOUT_S = 25.0
+
+# Request types that wait longer than an ask: transcription runs whisper
+# (core limit 60 s) and a speech may last up to 120 s.
+TIMEOUTS_S = {"listen_stop": 75.0, "transcribe": 75.0, "speak": 130.0}
+
+# Replies that are not the last one for their request.
+INTERIM_REPLIES = {("speak", "speaking")}
 
 TEXT_NOT_FOUND = "Rust core not found: set the Core path in the addon preferences."
 TEXT_MISMATCH = "Core version mismatch: rebuild copilot-cli."
@@ -50,6 +57,7 @@ class CoreClient:
         self._queue = queue.Queue()
         self._ids = itertools.count(1)
         self._pending = {}
+        self._kinds = {}  # request id -> request type, while pending
         self._ready = []
         self._mismatch = False
         self._atexit = False
@@ -104,6 +112,7 @@ class CoreClient:
         """Stops the core. Pending requests are dropped without an event."""
         proc, self._proc = self._proc, None
         self._pending.clear()
+        self._kinds.clear()
         if proc is None:
             return
         try:
@@ -118,28 +127,106 @@ class CoreClient:
 
     # -- requests -----------------------------------------------------------
 
-    def ask(self, question, context):
-        """Sends a question. Returns its id; the answer comes from poll()."""
+    def _request(self, obj):
+        """Sends one request with a new id. Returns the id; the reply comes
+        from poll(), as a reply event or an error event."""
         request_id = next(self._ids)
+        kind = obj.get("type", "")
         if not self.is_running() and not self._start():
-            self._fail(request_id, TEXT_NOT_FOUND)
+            self._fail(request_id, TEXT_NOT_FOUND, kind)
             return request_id
         if self._mismatch:
-            self._fail(request_id, TEXT_MISMATCH)
+            self._fail(request_id, TEXT_MISMATCH, kind)
             return request_id
         self._pending[request_id] = self._clock()
-        sent = self._write(
-            {"v": PROTOCOL_VERSION, "id": request_id, "type": "ask",
-             "question": question, "context": context}
-        )
-        if not sent:
-            self._pending.pop(request_id, None)
-            self._fail(request_id, text_stopped(self._exit_code()))
+        self._kinds[request_id] = kind
+        line = dict(obj)
+        line["id"] = request_id
+        if not self._write(line):
+            self._forget(request_id)
+            self._fail(request_id, text_stopped(self._exit_code()), kind)
         return request_id
 
-    def pending(self):
-        """{request id: send time} of the requests without a reply."""
-        return dict(self._pending)
+    def _forget(self, request_id):
+        self._pending.pop(request_id, None)
+        return self._kinds.pop(request_id, "")
+
+    def kind(self, request_id):
+        """The type of a pending request ("ask", "speak", ...), or ""."""
+        return self._kinds.get(request_id, "")
+
+    def ask(self, question, context, llm=None):
+        """Sends a question; llm is {"provider", "model"} from Settings, or
+        None for the core's default. Returns its id; the answer comes from
+        poll()."""
+        line = {"v": PROTOCOL_VERSION, "type": "ask", "question": question, "context": context}
+        if llm:
+            line["llm"] = dict(llm)
+        return self._request(line)
+
+    def status(self, stt=None):
+        """The providers' key state and the voice engines' state."""
+        return self._request({"type": "status", "stt": dict(stt or {})})
+
+    def listen_start(self, stt=None):
+        """Starts recording the microphone; the reply is "listening"."""
+        return self._request({"type": "listen_start", "stt": dict(stt or {})})
+
+    def listen_stop(self):
+        """Stops recording; the reply is a "transcript"."""
+        return self._request({"type": "listen_stop"})
+
+    def listen_cancel(self):
+        """Drops the recording."""
+        return self._request({"type": "listen_cancel"})
+
+    def transcribe(self, path, stt=None):
+        """Transcribes an audio file (file input mode)."""
+        return self._request({"type": "transcribe", "file": path, "stt": dict(stt or {})})
+
+    def speak(self, text, tts=None):
+        """Speaks text; replies "speaking", then "spoken"."""
+        return self._request({"type": "speak", "text": text, "tts": dict(tts or {})})
+
+    def speak_stop(self):
+        """Stops the speech."""
+        return self._request({"type": "speak_stop"})
+
+    def voices(self, tts=None):
+        """Lists the voices of the speech engine."""
+        return self._request({"type": "voices", "tts": dict(tts or {})})
+
+    def reset(self):
+        """New chat: forgets the pending requests, then asks the core to clear
+        its memory and guide. Returns the id of the reset_done reply."""
+        self.drop_pending()
+        return self._request({"type": "reset"})
+
+    def drop_pending(self):
+        """Forgets every pending request: a late reply to one is not returned."""
+        dropped = set(self._pending)
+        self._pending.clear()
+        self._kinds.clear()
+        self._ready = [e for e in self._ready if e["id"] not in dropped]
+
+    def progress(self, guide, context):
+        """Sends a fresh snapshot for the active guide."""
+        return self._request({"type": "progress", "guide": guide, "context": context})
+
+    def goto_step(self, guide, step, context):
+        """Back or Next: goes to step (counted from 1) of the guide."""
+        return self._request({"type": "guide_goto", "guide": guide, "step": step,
+                              "context": context})
+
+    def cancel_guide(self, guide):
+        """Stops the guide."""
+        return self._request({"type": "guide_cancel", "guide": guide})
+
+    def pending(self, kinds=None):
+        """{request id: send time} of the requests without a reply; with
+        kinds, only requests of those types."""
+        return {i: t for i, t in self._pending.items()
+                if kinds is None or self._kinds.get(i) in kinds}
 
     def elapsed(self, request_id):
         """Seconds since the request was sent, or None if it is not pending."""
@@ -161,34 +248,43 @@ class CoreClient:
             if kind == "exit":
                 self._proc = None
                 for request_id in sorted(self._pending):
-                    events.append(_error(request_id, text_stopped(value)))
+                    events.append(_error(request_id, text_stopped(value),
+                                         self._kinds.get(request_id, "")))
                 self._pending.clear()
+                self._kinds.clear()
             elif value.get("type") == "pong":
                 if value.get("protocol") != PROTOCOL_VERSION:
                     self._mismatch = True
                     for request_id in sorted(self._pending):
-                        events.append(_error(request_id, TEXT_MISMATCH))
+                        events.append(_error(request_id, TEXT_MISMATCH,
+                                             self._kinds.get(request_id, "")))
                     self._pending.clear()
+                    self._kinds.clear()
                     # Stop the old core: the next ask starts the (rebuilt) binary again.
                     self.stop()
             elif not self._mismatch:
                 request_id = value.get("id")
                 if request_id is None:
                     events.append(_error(None, value.get("text", "Bad reply from the Rust core.")))
-                elif self._pending.pop(request_id, None) is not None:
-                    events.append({"kind": "reply", "id": request_id, "reply": value})
+                elif request_id in self._pending:
+                    request = self._kinds.get(request_id, "")
+                    if (request, value.get("type")) not in INTERIM_REPLIES:
+                        self._forget(request_id)
+                    events.append({"kind": "reply", "id": request_id, "request": request,
+                                   "reply": value})
         now = self._clock()
         for request_id, sent in sorted(self._pending.items()):
-            if now - sent > self.reply_timeout:
-                del self._pending[request_id]
+            request = self._kinds.get(request_id, "")
+            limit = max(self.reply_timeout, TIMEOUTS_S.get(request, 0.0))
+            if now - sent > limit:
+                self._forget(request_id)
                 events.append(_error(
-                    request_id,
-                    "No reply from the Rust core after {:g} s.".format(self.reply_timeout),
-                ))
+                    request_id, "No reply from the Rust core after {:g} s.".format(limit),
+                    request))
         return events
 
-    def _fail(self, request_id, text):
-        self._ready.append(_error(request_id, text))
+    def _fail(self, request_id, text, request=""):
+        self._ready.append(_error(request_id, text, request))
 
     def _exit_code(self):
         proc = self._proc
@@ -200,8 +296,8 @@ class CoreClient:
             return "unknown"
 
 
-def _error(request_id, text):
-    return {"kind": "error", "id": request_id, "text": text}
+def _error(request_id, text, request=""):
+    return {"kind": "error", "id": request_id, "request": request, "text": text}
 
 
 def _read_lines(proc, out):
