@@ -290,12 +290,16 @@ impl Voice {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn temp_wav(&self, tag: &str) -> PathBuf {
+    /// A new private temporary WAV file; see [`create_temp_wav`].
+    fn temp_wav(&self, tag: &str) -> Result<PathBuf, CoreError> {
         let n = self.files.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "blender-copilot-{}-{tag}-{n}.wav",
-            std::process::id()
-        ))
+        let clock = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        // Not a secret: create_new makes a guessed name harmless.
+        let seed = clock ^ n.rotate_left(32) ^ u64::from(std::process::id()).rotate_left(16);
+        create_temp_wav(&std::env::temp_dir(), tag, seed)
+            .map_err(|e| CoreError::SttFailed(format!("no temporary file for the audio: {e}")))
     }
 
     /// The whisper-cli path and the model path, or what is missing.
@@ -415,10 +419,15 @@ impl Voice {
             return Err(CoreError::ListenBusy);
         }
         let device = self.microphone(&ffmpeg, stt)?;
-        let wav = self.temp_wav("listen");
+        let wav = self.temp_wav("listen")?;
         let args = stt::record_args(self.env.platform, &device, stt.max_seconds(), &wav);
-        let mut running = Running::spawn(&ffmpeg, &args, StdinMode::Keep, &[])
-            .map_err(|e| CoreError::SttFailed(format!("ffmpeg did not start: {e:?}")))?;
+        let mut running = match Running::spawn(&ffmpeg, &args, StdinMode::Keep, &[]) {
+            Ok(running) => running,
+            Err(e) => {
+                remove(&wav);
+                return Err(CoreError::SttFailed(format!("ffmpeg did not start: {e:?}")));
+            }
+        };
         thread::sleep(START_CHECK);
         if let Ok(Some(out)) = running.poll() {
             remove(&wav);
@@ -499,7 +508,7 @@ impl Voice {
         self.whisper(stt)?;
         // ffmpeg, when there, turns any audio into the 16 kHz WAV whisper wants.
         let converted = self.ffmpeg(stt).and_then(|ffmpeg| {
-            let out = self.temp_wav("convert");
+            let out = self.temp_wav("convert").ok()?;
             let args = stt::convert_args(file, &out);
             match run(&ffmpeg, &args, None, &[], FFMPEG_TIMEOUT) {
                 Ok(o) if o.success => Some(out),
@@ -662,6 +671,37 @@ impl Drop for Voice {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// How many names [`create_temp_wav`] tries.
+const TEMP_ATTEMPTS: u64 = 32;
+
+/// Creates a new, empty WAV file in `dir` that nobody else made first:
+/// `blender-copilot-<pid>-<tag>-<seed + i in hex>.wav` with `create_new`
+/// (never through an existing file or link), readable by the owner only on
+/// Unix. ffmpeg then writes the audio into it.
+pub fn create_temp_wav(dir: &Path, tag: &str, seed: u64) -> std::io::Result<PathBuf> {
+    let mut last = std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name");
+    for i in 0..TEMP_ATTEMPTS {
+        let path = dir.join(format!(
+            "blender-copilot-{}-{tag}-{:x}.wav",
+            std::process::id(),
+            seed.wrapping_add(i)
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
 }
 
 /// Removes a temporary file; a missing file is fine.
