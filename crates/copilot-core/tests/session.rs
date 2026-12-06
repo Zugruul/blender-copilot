@@ -158,3 +158,163 @@ fn session_debug_never_shows_the_key_or_turn_text() {
     assert!(!debug.contains("secret-key-xyz"), "{debug}");
     assert!(!debug.contains("extrude"), "{debug}");
 }
+
+fn llm_guide(text: &str) -> Result<LlmAnswer, CoreError> {
+    Ok(LlmAnswer {
+        steps: Some(vec![
+            json!({"text": format!("{text} one")}),
+            json!({"text": format!("{text} two")}),
+        ]),
+        ..llm_ok(text).unwrap()
+    })
+}
+
+fn guide_id(v: &Value) -> String {
+    v["guide"]["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_recipe_question_starts_a_router_guide() {
+    let s = with_key();
+    let v = reply(dispatch(&s, &ask_line(1, "make it pointy", "OBJECT")));
+    assert_eq!(v["intent"], "make_point");
+    assert_eq!(v["guide"]["step"], 1);
+    assert_eq!(v["guide"]["total"], 3);
+    assert_eq!(v["guide"]["steps"].as_array().unwrap().len(), 3);
+    let id = guide_id(&v);
+    let progress = json!({"type": "progress", "id": 2, "guide": id,
+                          "context": {"mode": "EDIT_MESH", "select_mode": ["VERT"],
+                                      "edit_counts": {"verts": 8, "edges": 12, "faces": 6}}});
+    let v = reply(dispatch(&s, &progress.to_string()));
+    assert_eq!(v["type"], "guide_step");
+    assert_eq!(v["step"], 2);
+    assert_eq!(v["done"], false);
+    assert!(v.get("stale").is_none());
+    let goto = json!({"type": "guide_goto", "id": 3, "guide": id, "step": 1,
+                      "context": {"mode": "EDIT_MESH"}});
+    let v = reply(dispatch(&s, &goto.to_string()));
+    assert_eq!(v["step"], 1);
+    let cancel = json!({"type": "guide_cancel", "id": 4, "guide": id});
+    let v = reply(dispatch(&s, &cancel.to_string()));
+    assert_eq!(v["done"], true);
+    assert_eq!(v["cancelled"], true);
+    let v = reply(dispatch(&s, &cancel.to_string()));
+    assert_eq!(v["stale"], true);
+}
+
+#[test]
+fn a_guide_finishes_and_then_is_stale() {
+    let s = with_key();
+    let v = reply(dispatch(&s, &ask_line(1, "make it pointy", "EDIT_MESH")));
+    let id = guide_id(&v);
+    // Already in Edit Mode: step 1 is skipped.
+    assert_eq!(v["guide"]["step"], 2);
+    let face = json!({"mode": "EDIT_MESH", "select_mode": ["FACE"], "op_seq": 3,
+                      "edit_counts": {"verts": 4, "edges": 4, "faces": 1}});
+    let v = reply(dispatch(
+        &s,
+        &json!({"type": "progress", "id": 2, "guide": id, "context": face}).to_string(),
+    ));
+    assert_eq!(v["step"], 3);
+    let merged = json!({"mode": "EDIT_MESH", "select_mode": ["VERT"], "op_seq": 4,
+                        "recent_operators": [{"id": "MESH_OT_merge", "name": "Merge"}],
+                        "edit_counts": {"verts": 1, "edges": 0, "faces": 0}});
+    let v = reply(dispatch(
+        &s,
+        &json!({"type": "progress", "id": 3, "guide": id, "context": merged}).to_string(),
+    ));
+    assert_eq!(v["done"], true);
+    assert!(v.get("cancelled").is_none());
+    let v = reply(dispatch(
+        &s,
+        &json!({"type": "progress", "id": 4, "guide": id, "context": {}}).to_string(),
+    ));
+    assert_eq!(v["stale"], true);
+}
+
+#[test]
+fn reset_clears_the_guide() {
+    let s = with_key();
+    let v = reply(dispatch(&s, &ask_line(1, "make it pointy", "OBJECT")));
+    let id = guide_id(&v);
+    reply(dispatch(&s, r#"{"type":"reset","id":2}"#));
+    let v = reply(dispatch(
+        &s,
+        &json!({"type": "guide_cancel", "id": 3, "guide": id}).to_string(),
+    ));
+    assert_eq!(v["stale"], true);
+}
+
+#[test]
+fn an_llm_guide_installs_and_a_late_one_never_replaces_a_router_guide() {
+    let s = with_key();
+    let j = job(dispatch(
+        &s,
+        &ask_line(1, "how do I make a donut", "OBJECT"),
+    ));
+    let v = serde_json::to_value(s.finish_llm(j, llm_guide("donut"), 1.0)).unwrap();
+    assert_eq!(v["guide"]["total"], 2);
+
+    let s = with_key();
+    let j = job(dispatch(
+        &s,
+        &ask_line(1, "how do I make a donut", "OBJECT"),
+    ));
+    let router = reply(dispatch(&s, &ask_line(2, "make it pointy", "OBJECT")));
+    let v = serde_json::to_value(s.finish_llm(j, llm_guide("donut"), 1.0)).unwrap();
+    assert_eq!(v["text"], "donut", "the text still shows");
+    assert!(v.get("guide").is_none(), "{v}");
+    let cancel = json!({"type": "guide_cancel", "id": 3, "guide": guide_id(&router)});
+    assert_eq!(reply(dispatch(&s, &cancel.to_string()))["cancelled"], true);
+}
+
+#[test]
+fn an_llm_guide_after_cancel_or_reset_is_not_installed() {
+    for stop in [
+        r#"{"type":"reset","id":9}"#.to_string(),
+        "cancel".to_string(),
+    ] {
+        let s = with_key();
+        let router = reply(dispatch(&s, &ask_line(1, "make it pointy", "OBJECT")));
+        let j = job(dispatch(
+            &s,
+            &ask_line(2, "how do I make a donut", "OBJECT"),
+        ));
+        let line = if stop == "cancel" {
+            json!({"type": "guide_cancel", "id": 9, "guide": guide_id(&router)}).to_string()
+        } else {
+            stop.clone()
+        };
+        reply(dispatch(&s, &line));
+        let v = serde_json::to_value(s.finish_llm(j, llm_guide("donut"), 1.0)).unwrap();
+        assert!(v.get("guide").is_none(), "{stop}: {v}");
+    }
+}
+
+#[test]
+fn the_newest_llm_guide_wins_in_both_finish_orders() {
+    for a_first in [true, false] {
+        let s = with_key();
+        let a = job(dispatch(&s, &ask_line(1, "question A donut", "OBJECT")));
+        let b = job(dispatch(&s, &ask_line(2, "question B mug", "OBJECT")));
+        let (va, vb) = if a_first {
+            let va = serde_json::to_value(s.finish_llm(a, llm_guide("A"), 1.0)).unwrap();
+            let vb = serde_json::to_value(s.finish_llm(b, llm_guide("B"), 1.0)).unwrap();
+            (va, vb)
+        } else {
+            let vb = serde_json::to_value(s.finish_llm(b, llm_guide("B"), 1.0)).unwrap();
+            let va = serde_json::to_value(s.finish_llm(a, llm_guide("A"), 1.0)).unwrap();
+            (va, vb)
+        };
+        let b_id = guide_id(&vb);
+        if !a_first {
+            assert!(va.get("guide").is_none(), "A must not install after B");
+        }
+        let cancel = json!({"type": "guide_cancel", "id": 5, "guide": b_id});
+        assert_eq!(
+            reply(dispatch(&s, &cancel.to_string()))["cancelled"],
+            true,
+            "a_first={a_first}"
+        );
+    }
+}
