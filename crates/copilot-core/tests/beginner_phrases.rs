@@ -89,6 +89,17 @@ const ROWS: &[(&str, &str, usize, bool, &str)] = &[
     ("render my image", O, 0, true, "render_image"),
     ("how do I save this image?", O, 0, true, "save_render"),
     ("save my file", O, 0, true, "save_file"),
+    // The class: "my" between a verb and its object (sweep of every two-word phrase).
+    ("how do I round my edges?", E, 0, true, "bevel"),
+    ("select my faces", E, 0, true, "select_mode"),
+    ("join my objects", O, 0, true, "join"),
+    ("apply my scale", O, 0, true, "apply_scale"),
+    ("reset my scale", O, 0, true, "apply_scale"),
+    ("unwrap my uv", E, 0, true, "uv_unwrap"),
+    ("change my color", O, 0, true, "add_material"),
+    ("set my origin", O, 0, true, "set_origin"),
+    ("take my picture", O, 0, true, "render_image"),
+    ("make my modifier smaller", O, 0, true, "llm"),
     // Negative rows for the demo words.
     ("change the shape of the brush", O, 0, true, "llm"),
     ("look at the front of the camera", O, 0, true, "llm"),
