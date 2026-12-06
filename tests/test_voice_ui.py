@@ -51,6 +51,8 @@ class FakeLayout:
 
     def label(self, text="", icon="NONE"):
         self.log.append(("label", text))
+        if icon != "NONE":
+            self.log.append(("icon", icon))
         self.boxes.setdefault(text, self.box_id)
 
     def prop(self, data, name, **kwargs):
@@ -65,7 +67,7 @@ class FakeLayout:
         return types.SimpleNamespace()
 
     def separator(self, **kwargs):
-        pass
+        self.log.append(("separator", kwargs.get("factor", 1.0)))
 
     def separator_spacer(self):
         self.log.append(("spacer", ""))
@@ -383,6 +385,16 @@ class VoiceUiTest(unittest.TestCase):
             cls().execute(mock.MagicMock())
             cls().execute(mock.MagicMock())
         self.assertEqual(p.steps_view, "STEP")
+
+    def test_a_wide_key_cap_gets_room_before_the_next_cap(self):
+        self.ops.STATE.messages = [
+            {"role": "you", "text": "q", "meta": "", "show_me_tab": None},
+            {"role": "copilot", "text": "1. Press Alt+A.\n2. Press E.", "meta": "",
+             "show_me_tab": None}]
+        log = self._draw().log
+        alt = log.index(("icon", "EVENT_ALT"))
+        self.assertEqual(log[alt + 1][0], "separator")
+        self.assertEqual(log[alt + 3], ("icon", "EVENT_A"))
 
     def test_the_listen_tooltip_says_the_state(self):
         texts = set()

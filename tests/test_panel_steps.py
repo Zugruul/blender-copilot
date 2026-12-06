@@ -317,3 +317,12 @@ class StepsViewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WideCapTest(unittest.TestCase):
+    def test_text_key_caps_are_wide(self):
+        for icon in ("EVENT_ALT", "EVENT_CTRL", "EVENT_ESC", "EVENT_DEL", "EVENT_SPACEKEY",
+                     "EVENT_F12", "EVENT_PAD1", "EVENT_HOME"):
+            self.assertEqual(pm.cap_width(icon), 2, icon)
+        for icon in ("EVENT_A", "EVENT_THREEKEY", "EVENT_SHIFT", "EVENT_TAB"):
+            self.assertEqual(pm.cap_width(icon), 1, icon)
