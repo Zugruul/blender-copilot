@@ -166,7 +166,8 @@ def _latency(ms):
 
 def format_usage(reply):
     """One line: source, latency, cost and tokens of a reply. A CLI
-    (subscription) answer has no charge per answer, so it has no dollar value."""
+    (subscription) answer and a router answer have no charge, so they have no
+    dollar value."""
     usage = reply.get("usage") or {}
     latency = _latency(float(usage.get("latency_ms") or 0.0))
     cost = usage.get("cost_usd")
@@ -174,14 +175,15 @@ def format_usage(reply):
         tokens = "{} in / {} out".format(usage.get("input_tokens", 0),
                                          usage.get("output_tokens", 0))
         return "LLM {} · {} · {}".format(usage.get("model", "?"), latency, tokens)
+    if reply.get("source") != "llm":
+        # A router or shortcut answer never costs money: no dollar value.
+        return "{} · {}".format(reply.get("source", "?"), latency)
     if cost is None:
         cost_text = "cost unknown"
     elif cost == 0:
         cost_text = "$0"
     else:
         cost_text = "${:.4f}".format(cost)
-    if reply.get("source") != "llm":
-        return "{} · {} · {}".format(reply.get("source", "?"), latency, cost_text)
     tokens = "{} in / {} out".format(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
     if usage.get("reasoning_tokens"):
         tokens += " ({} reasoning)".format(usage["reasoning_tokens"])
