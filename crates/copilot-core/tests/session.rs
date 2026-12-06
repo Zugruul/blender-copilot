@@ -471,3 +471,43 @@ fn llm_answers_carry_session_totals_per_provider() {
     let v = serde_json::to_value(s.finish_llm(c, llm_ok("three"), 50.0)).unwrap();
     assert_eq!(v["totals"][0]["answers"], 2);
 }
+
+// -- A button ask in memory (review round 1 finding 3) ----------------------------
+
+fn button_line(id: u64, button: Value) -> String {
+    json!({"v": 2, "id": id, "type": "ask", "question": "",
+           "context": {"mode": "OBJECT", "button": button}})
+    .to_string()
+}
+
+#[test]
+fn a_button_ask_is_remembered_with_a_question_that_names_the_button() {
+    let s = with_key();
+    // The router answers the toolbar tool.
+    let v = reply(dispatch(
+        &s,
+        &button_line(
+            1,
+            json!({"operator": "wm.tool_set_by_id",
+                               "tool": "builtin.extrude_region"}),
+        ),
+    ));
+    assert_eq!(v["source"], "router");
+    let follow = job(dispatch(
+        &s,
+        &ask_line(2, "and what does inset do?", "OBJECT"),
+    ));
+    let question = &follow.history[0].question;
+    assert!(question.contains("builtin.extrude_region"), "{question:?}");
+    assert!(question.starts_with("About the button:"), "{question:?}");
+
+    // The LLM answers a button the router does not know.
+    let s = with_key();
+    let asked = job(dispatch(
+        &s,
+        &button_line(3, json!({"operator": "mesh.foo_bar", "label": "Foo Bar"})),
+    ));
+    let _ = s.finish_llm(asked, llm_ok("Foo Bar does foo."), 1.0);
+    let follow = job(dispatch(&s, &ask_line(4, "and why?", "OBJECT")));
+    assert_eq!(follow.history[0].question, "About the button: Foo Bar");
+}

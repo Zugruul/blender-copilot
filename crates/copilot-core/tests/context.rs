@@ -195,3 +195,32 @@ fn a_snapshot_at_every_cap_fits_the_prompt_budget() {
     let text = ctx.prompt_json();
     assert!(text.len() <= 900, "{} chars: {text}", text.len());
 }
+
+#[test]
+fn a_button_describes_itself_by_label_then_tool_then_operator_then_prop() {
+    use copilot_core::context::Button;
+    let b = |op: &str, tool: &str, prop: &str, label: &str| Button {
+        operator: Some(op.into()).filter(|s: &String| !s.is_empty()),
+        tool: Some(tool.into()).filter(|s: &String| !s.is_empty()),
+        prop: Some(prop.into()).filter(|s: &String| !s.is_empty()),
+        label: Some(label.into()).filter(|s: &String| !s.is_empty()),
+    };
+    assert_eq!(
+        b("mesh.x", "t", "p", "Extrude").describe(),
+        "About the button: Extrude"
+    );
+    assert_eq!(
+        b("mesh.x", "builtin.extrude", "", " ").describe(),
+        "About the button: builtin.extrude"
+    );
+    assert_eq!(
+        b("mesh.x", "", "p", "").describe(),
+        "About the button: mesh.x"
+    );
+    assert_eq!(
+        b("", "", "object.location", "").describe(),
+        "About the button: object.location"
+    );
+    assert_eq!(Button::default().describe(), "About the button");
+    assert!(b("", "", "", &"L".repeat(300)).describe().chars().count() <= 64);
+}

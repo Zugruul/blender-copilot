@@ -368,3 +368,36 @@ fn the_system_prompt_names_the_new_highlight_kinds_and_steps() {
         assert!(body.contains(needle), "missing {needle}");
     }
 }
+
+#[test]
+fn a_blank_turn_never_becomes_an_empty_provider_message() {
+    let history = vec![
+        Turn {
+            question: "  ".into(),
+            answer: "an answer".into(),
+        },
+        Turn {
+            question: "q".into(),
+            answer: "".into(),
+        },
+        Turn {
+            question: "kept q".into(),
+            answer: "kept a".into(),
+        },
+    ];
+    let request = copilot_core::llm::chat_request("grok-4.3", "now?", &snapshot(), &history);
+    assert!(
+        request
+            .messages
+            .iter()
+            .all(|m| !m.content.trim().is_empty()),
+        "{:?}",
+        request
+            .messages
+            .iter()
+            .map(|m| &m.content)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(request.messages.len(), 3);
+    assert_eq!(request.messages[0].content, "kept q");
+}
