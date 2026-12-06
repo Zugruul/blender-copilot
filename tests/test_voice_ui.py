@@ -28,6 +28,7 @@ class FakeLayout:
         self.kwargs = {} if kwargs is None else kwargs
         self.enabled = True
         self.alert = False
+        self.alignment = "EXPAND"
 
     def _child(self, *args, **kwargs):
         return FakeLayout(self.log, self.kwargs)
@@ -39,11 +40,13 @@ class FakeLayout:
 
     def prop(self, data, name, **kwargs):
         self.log.append(("prop", name))
-        self.kwargs[name] = dict(kwargs, alert=self.alert, enabled=self.enabled)
+        self.kwargs[name] = dict(kwargs, alert=self.alert, enabled=self.enabled,
+                                 alignment=self.alignment)
 
     def operator(self, idname, **kwargs):
         self.log.append(("operator", idname))
-        self.kwargs[idname] = dict(kwargs, alert=self.alert, enabled=self.enabled)
+        self.kwargs[idname] = dict(kwargs, alert=self.alert, enabled=self.enabled,
+                                   alignment=self.alignment)
         return types.SimpleNamespace()
 
     def separator(self, **kwargs):
@@ -200,6 +203,15 @@ class VoiceUiTest(unittest.TestCase):
         for name in ("copilot.listen", "copilot.ask_here", "copilot.clear_highlight",
                      "copilot.new_chat", "copilot.settings", "copilot.ask"):
             self.assertEqual(kw[name]["text"], "", name)
+
+    def test_the_toolbar_puts_new_chat_and_settings_right_without_a_spacer(self):
+        # In a sidebar panel separator_spacer() breaks the rows after it
+        # (Windows check, 150 %): the input row lost its Send button.
+        layout = self._draw()
+        self.assertNotIn("spacer", [k for k, _ in layout.log])
+        self.assertEqual(layout.kwargs["copilot.new_chat"]["alignment"], "RIGHT")
+        self.assertEqual(layout.kwargs["copilot.settings"]["alignment"], "RIGHT")
+        self.assertEqual(layout.kwargs["copilot.listen"]["alignment"], "LEFT")
 
     def test_the_toolbar_draws_the_speak_toggle(self):
         kw = self._draw().kwargs["speak_answers"]
