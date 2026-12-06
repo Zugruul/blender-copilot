@@ -203,6 +203,7 @@ All in [panel-ux/](panel-ux/).
 | 11-settings | The Settings popup |
 | 12-voice-fallback-details | Details with the note for a voice that is not installed |
 | 13-voice-settings / 14-voice-list | The Voice row in Settings and its drop-down |
+| 15-wrap-150 / -100 | A long answer with 6 key-cap steps in the Both view at 150 % and 100 %, wrapped with the V9 width: no label is cut |
 
 ### Checks
 
@@ -217,6 +218,18 @@ All in [panel-ux/](panel-ux/).
 | Key caps do not overlap | Pass | Text caps (Alt, Ctrl, Esc, F12, numpad) get room at 150 % and 100 % (10) |
 | Step, List and Both views | Pass | The cycle button goes Step → List → Both → Step; its tooltip names the next view (03a–c, 08) |
 | Voice choice | Pass | The drop-down lists System default, then the 23 SAPI voices. Zira spoke Test voice. A gone voice (Hazel) fell back to the default with a note. Clicking System default stored an empty name (12–14) |
+
+### V9 wrap width measure
+
+Measured in the same Blender with `blf` and the UI style (widget font 11 pt):
+
+| Value | Measure | Used |
+|---|---|---|
+| Px a character of real answer text, at scale 1 | 4.8 to 5.66 | `CHAR_PX = 6.0` (was 7.0) |
+| Usable width of an icon label line, 420 px sidebar at 150 % | 289 px, so 87 px at scale 1 go to the category tabs, the box and the icon | `PANEL_MARGIN_PX = 88.0` (was 48.0) |
+| Icon or key-cap slot | 20 px at scale 1 (UI_UNIT_X); Alt and Ctrl caps are 2 slots wide | `SLOT_CHARS = 20 / CHAR_PX` for the step prefix |
+
+A 420 px sidebar at 150 % and a 280 px sidebar at 100 % both wrap at 32 characters. The narrowest sidebar was not shot. Blender shows a sidebar at its full width or hides it when the area is too small, and it ignored the simulated drag on the sidebar edge. A narrower sidebar wraps at fewer characters with the same formula.
 
 ### Bugs found and fixed
 
