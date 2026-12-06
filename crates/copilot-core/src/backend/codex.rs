@@ -198,11 +198,12 @@ pub fn check_config(reply: &Value, mcp_names: &[String]) -> Result<(), String> {
 /// Checks the `mcpServerStatus/list` reply: no server has `serverInfo` or
 /// tools.
 pub fn check_mcp_status(reply: &Value) -> Result<(), String> {
+    // Fails closed: a reply without a server list is not "none running".
     let items = reply["data"]
         .as_array()
         .or_else(|| reply["servers"].as_array())
         .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| "cannot read the Codex MCP server status".to_string())?;
     for item in items {
         let tools = match &item["tools"] {
             Value::Array(a) => a.len(),
@@ -993,7 +994,10 @@ fn lockdown_inputs(
         .filter(|f| RISKY_FEATURES.iter().any(|r| f.iter().any(|x| x == r)))
         .ok_or_else(|| "cannot read the Codex features".to_string())?;
     let mcp = status_lines(path, &["mcp", "list", "--json"], limit, deadline)
-        .filter(|lines| serde_json::from_str::<Value>(&lines.join("\n")).is_ok())
+        .filter(|lines| {
+            serde_json::from_str::<Value>(&lines.join("\n"))
+                .is_ok_and(|v| v.is_array() || v.get("servers").is_some_and(Value::is_array))
+        })
         .ok_or_else(|| "cannot read the Codex MCP servers".to_string())?;
     Ok((features, parse_mcp_names(&mcp)))
 }
