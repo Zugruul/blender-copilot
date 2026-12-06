@@ -380,3 +380,28 @@ class StepPrefixTest(unittest.TestCase):
         # "1. " is 3 characters; kind 1 slot, Alt 2 slots, A 1 slot: 4 slots.
         self.assertEqual(pm.step_prefix(1, view), 3 + 14)
         self.assertEqual(pm.step_prefix(None, {"kind": None, "caps": [], "text": "x"}), 0)
+
+
+class KeyListTest(unittest.TestCase):
+    """Review 2 finding 1: a key list with commas keeps every cap and leaves
+    no key in the text."""
+
+    def test_a_digit_list_with_or(self):
+        view = pm.step_view("Press 1, 2 or 3 for vertex, edge or face select")
+        self.assertEqual(view["caps"], [["EVENT_ONEKEY"], ["EVENT_TWOKEY"], ["EVENT_THREEKEY"]])
+        self.assertEqual(view["text"], "For vertex, edge or face select")
+
+    def test_a_letter_list_with_or(self):
+        view = pm.step_view("Press X, Y or Z to lock an axis")
+        self.assertEqual(view["caps"], [["EVENT_X"], ["EVENT_Y"], ["EVENT_Z"]])
+        self.assertEqual(view["text"], "Lock an axis")
+
+    def test_a_list_with_a_comma_before_or_and_with_and(self):
+        self.assertEqual(pm.key_caps("Press X, Y, or Z"), [["EVENT_X"], ["EVENT_Y"], ["EVENT_Z"]])
+        self.assertEqual(pm.key_caps("Press 1, 2 and 3 in turn"),
+                         [["EVENT_ONEKEY"], ["EVENT_TWOKEY"], ["EVENT_THREEKEY"]])
+
+    def test_amounts_and_mixed_words_are_no_list(self):
+        self.assertEqual(pm.key_caps("Press G, move 1 or 2 units"), [["EVENT_G"]])
+        self.assertEqual(pm.key_caps("Press S, 2 or 3 times"), [["EVENT_S"]])
+        self.assertEqual(pm.key_caps("Press G, X and drag"), [["EVENT_G"]])
