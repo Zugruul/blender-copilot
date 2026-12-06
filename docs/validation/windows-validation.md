@@ -11,6 +11,7 @@
   3. A zip made on Windows had other bytes than a zip made on Linux.
 - 4 README steps were wrong or unclear. The README is fixed.
 - Newbie demo (a low-poly jewel from the default cube, video recorded): the router answered 5 of 18 beginner questions; 13 got the no-key message; 11 steps were off-copilot. The jewel was finished. 8 findings for v2 are in [v2-findings.md](v2-findings.md).
+- Newbie demo v2 (same jewel, v2 build, Claude Code subscription backend, no API key, voice in and out, video with sound): the router answered 15 of 16 voice questions, the LLM 1; no no-key message; no off-copilot step; 4 steps followed in part. 8 findings for v3 are in [v3-findings.md](v3-findings.md).
 
 ## How the steps were done
 
@@ -101,3 +102,64 @@ The full list, with evidence and suggested fixes, is in [v2-findings.md](v2-find
 6. F6: the 8 s highlight is gone before the step is done (04:53).
 7. F7: answers repeat the key ("press S. Press S").
 8. F8: Move answers do not map "down" to Z or tell to type a number (05:17).
+
+## Newbie demo v2
+
+The same jewel from the default cube, on the v2 build (main at 0adeb3f), with the Claude Code subscription backend and voice in and out. Before each step the learner asks by voice, the copilot answers in the panel and speaks the answer, and the learner does only what the copilot says.
+
+- Video: [newbie-jewel-demo-v2.mp4](newbie-jewel-demo-v2.mp4), 17:26, 1920x1080, 30 fps (constant; gdigrab caught about 22 fps, ffmpeg repeats frames), H.264 yuv420p CRF 30, AAC mono 64 kbit/s, 20.1 MB. The Blender window was 2432x1368 (16:9, above the taskbar), recorded at that size and scaled to 1920x1080.
+- Sound: the video carries what the speakers played: the learner's question (played from its WAV before each Listen) and the spoken answer (TTS, Windows SAPI, default voice). ffmpeg gdigrab records no sound and this Windows has no "Stereo Mix" device, so [`loopback_rec.ps1`](../../scripts/validation/loopback_rec.ps1) recorded the speakers (WASAPI loopback, 48 kHz). The WAV was put on the video at its measured start (+12.03 s, from the two UTC start times).
+- Backend: Settings > Provider Anthropic, Access "Subscription (Claude Code)", Claude Code model haiku, picked at Blender start with `bpy.ops.copilot.use_session(provider="anthropic", access="cli", model="haiku")` ([`demo_session.py`](../../scripts/validation/demo_session.py), given with `blender --python`). Settings showed "Claude Code: signed in (max), 2.1.336" and key status only ("key not set" for all three providers). **Check Claude Code** before the recording: OK, first token 2.14 s.
+- No API key: XAI_API_KEY, ANTHROPIC_API_KEY and OPENAI_API_KEY were set in no Windows scope (User, Machine, Process; checked by name, no value printed). [`start_blender.ps1`](../../scripts/validation/start_blender.ps1) also removes the three from the Blender process.
+- Voice in: Settings > Listen input file was `.blender\demo2\q\ask.wav`. Before each step the question WAV (SAPI voice "Microsoft Zira Desktop") was copied there, played on the speakers, then **Listen** was clicked with real mouse input. The mic was not used: it cannot be driven by a script. whisper.cpp b5907 with base.en (`scripts/fetch_voice.py` into the gitignored `.voice`) transcribed all 16 questions word for word (see the panel in the video).
+- Install: `copilot-cli.exe` built on Windows (`cargo build --release -p copilot-cli`), zip from `scripts/package_addon.py` (SHA256 15b8ce5a…). [`demo_setup.py`](../../scripts/validation/demo_setup.py) installed the zip into a fresh gitignored user folder (`.blender\demo2\user`) in a background Blender and set Core path, Listen input file and Speak answers. The real Blender config was not touched.
+- Input: all scene changes used real mouse and keyboard input (`scripts/validation/win_gui.ps1`). No script changed the scene.
+- Privacy: two parts of the video have a grey box over the Blender file browser, which opened on the Windows user's Documents folder: 15:15–15:53 (Image > Save As: the folder was typed, then Save As Image) and 16:32–17:13 (Ctrl+S: the folder and name were typed, then Save Blender File). The rest of the window stays visible. The title bar, the panel and Settings show no account name, email or user path. The loopback recorded all sound of the PC; no other sound played.
+- Final file: [newbie-jewel-v2.blend](newbie-jewel-v2.blend) (9 vertices, 9 faces, blue Base Color, 1280x720 render size). Saved again without UI data (`strip_ui.py`); the one `\Users\<name>\` left was masked with `redact_home.py`; the file was checked to load. Render: [newbie-jewel-v2.png](newbie-jewel-v2.png) (Eevee, 1280x720). End state: [final screenshot](demo-v2/d19-final.png).
+- Time to first token (TTFT): the router answers in 0.1 ms, so TTFT does not apply. "Spoken" is the time from the Listen click to the first answer sound in the audio track (transcription + answer + first sentence of TTS).
+
+| # | Time | Question (voice) | Copilot answer (short) | Source | TTFT | Spoken | Followed? | Worked? |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 00:27 | How do I change the shape of the cube? | Hover the 3D viewport and press Tab. Label **Tab** ([shot](demo-v2/d01.png)) | router | – | 2.1 s | Yes: Tab (00:51) | Yes: Edit Mode |
+| 2 | 01:06 | How do I look at it from the front? | Numpad 1; no numpad: click the -Y circle of the axis gizmo | router | – | 1.5 s | Yes: clicked -Y (01:31). The input helper has no numpad keys | Yes: Front Orthographic |
+| 3 | 01:48 | How do I cut a ring around the middle? | Loop cut: Ctrl+R, hover a side edge, click, Enter | router | – | 1.6 s | Yes (02:12) | Yes: middle ring |
+| 5 | 02:45 | How do I make the middle ring bigger? | Select the middle ring face, press S, **move the mouse inward**, click | router | – | 1.8 s | Partly: S, moved inward (it shrank), then the learner moved outward and clicked (03:42–03:52). The first S at 03:16 went to the sidebar (helper put the mouse there) | Yes, against the answer: "inward" makes it smaller (V3) |
+| 7 | 04:10 | How do I pick only the bottom corners? | Alt+Z (X-ray), B and drag a box around the bottom corners | router | – | 1.7 s | Yes (04:39) | No: B adds to the selection, the ring stayed selected (V4) |
+| 7b | 05:05 | The middle ring is still selected too. How do I select only the bottom corners? | Alt+A, Alt+Z for X-ray, 1 for vertex mode, B and drag, check 4 corners, Alt+Z off when done ([shot](demo-v2/d07b.png)) | LLM (haiku) | 7.85 s (total 9.65 s) | 9.4 s | Partly: Alt+A, 1, B drag (05:41). Alt+Z skipped: X-ray was on, Alt+Z would turn it off (V4) | Yes: bottom corners only |
+| 8 | 06:03 | How do I make it pointy at the bottom? | Guide "Make a point": Alt+A, 3, click the bottom face, M > At Center ([shot](demo-v2/d08.png)) | router (guide) | – | 1.5 s | Yes (06:33–06:50); the guide went from Step 2 to done without Next | Yes: the bottom is a point |
+| 10 | 07:14 | How do I move the point down? | G, Z, move down or type -1, Enter | router | – | 1.5 s | Partly: G did nothing (no vertex selected in face mode) and Z opened the shading pie (07:55, V5). The learner used Q7b's "1, click" to select the point (08:16), then G, Z, -1, Enter (08:21). The first try at 07:41 typed no "-1" (helper error) | Yes: point 1 m lower |
+| 11 | 08:39 | How do I select the top? | Alt+Z (X-ray), B and drag a box around the top | router | – | 1.5 s | Partly: Alt+A first (from Q7b), Alt+Z skipped (X-ray on), B drag (09:07) | Yes: top only |
+| 12 | 09:26 | How do I make the top smaller? | Select the top face, S, move the mouse inward, click | router | – | 1.7 s | Yes (09:53) | Yes |
+| 13 | 10:14 | How do I leave edit mode? | Hover the 3D viewport and press Tab | router | – | 1.7 s | Yes: Tab, then Alt+Z (X-ray off, Q7b step 6) (10:40) | Yes: Object Mode |
+| 14 | 10:48 | How do I make the faces look flat? | Right-click the object, Shade Flat | router | – | 1.6 s | Yes (11:12) | Yes |
+| 15 | 11:29 | How do I give it a color? | Guide "Give it a color": Material tab (Show me), New if none, Base Color | router (guide) | – | 1.4 s | Yes: Show me (11:53), the guide skipped New (the cube has a material), Base Color, Hex 1E6FE8, Done (12:06–12:40) | Yes: blue |
+| 16 | 12:52 | How do I take a picture of my gem? | Output tab for the size, F12, Image > Save As to keep it | router | – | 1.5 s | Yes: Output tab 1280x720 (13:21), F12 (13:54) | Yes: render window |
+| 17 | 14:25 | How do I save the picture? | F11 shows the render window, Image > Save As (Shift+Alt+S), pick a folder and a name, Save As Image | router | – | 1.6 s | Yes: F11 (15:02), Shift+Alt+S, typed the folder and name (grey part) | Yes: PNG saved |
+| 18 | 16:05 | How do I save my work? | Ctrl+S, pick a folder and a name, Save | router | – | 1.6 s | Yes: Ctrl+S, typed the folder and name (grey part); the first Save click only ended the text edit | Yes: .blend saved |
+
+Numbers 4, 6 and 9 of the first demo were rephrasings; this time no rephrasing was needed, so they are left out. Q7b is a follow-up question.
+
+### Compared with the first demo
+
+| | First demo (no key) | Demo v2 (Claude Code subscription) |
+|---|---|---|
+| Questions | 18 (2 rephrasings) | 16 (15 steps + 1 follow-up, no rephrasing) |
+| Router answers | 5 | 15 |
+| LLM answers | 0 | 1 (Q7b, haiku, TTFT 7.85 s) |
+| No-key messages | 13 | 0 |
+| Off-copilot steps | 11 | 0 |
+| Partly followed (the answer was wrong or incomplete; the learner used another copilot answer or common sense) | 0 | 4 (Q5, Q7b, Q10, Q11) |
+| Voice | none | 16 questions by Listen, all transcribed right; 16 answers spoken |
+| Video | 13:20, 1920x770, no sound, 2 grey parts (full frame) | 17:26, 1920x1080, with sound, 2 grey boxes (file browser only) |
+| Result | Jewel finished, 9 vertices, 9 faces | Jewel finished, 9 vertices, 9 faces |
+
+The v2 router intents from the first demo's findings (F1–F3, F8) answered every step that needed an LLM or was off-copilot before. The shortfalls are now in the answer content and in the panel. Each one is a finding in [v3-findings.md](v3-findings.md):
+
+1. V1: the session line showed "Dead · 0 turns" after `use_session` and a File > New, before the first ask.
+2. V2: LLM answers show raw Markdown (`**Alt+A**`) in the panel.
+3. V3: "make the middle ring bigger" says "move the mouse inward".
+4. V4: the select-part answers toggle X-ray blindly and keep the old selection.
+5. V5: the Move answer after the Make a point guide does not say to select the point.
+6. V6: long answers push Send and Listen out of the visible panel.
+7. V7: subscription answers show a dollar cost.
+8. V8: an LLM answer is first heard 9.4 s after Listen; a voice answer of 6 steps is about 45 s of speech.
