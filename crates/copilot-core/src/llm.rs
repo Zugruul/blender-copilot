@@ -598,6 +598,22 @@ fn for_addon(text: &str) -> bool {
     text.trim_start().starts_with(['{', '[']) && ADDON_KEYS.iter().any(|k| text.contains(k))
 }
 
+/// Whether a parsed value is an addon block: an object with a highlight or
+/// steps (also the nested shape), or a non-empty array of step objects.
+fn is_addon_value(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key("highlight") || map.contains_key("steps"),
+        Value::Array(items) => !items.is_empty() && items.iter().all(Value::is_object),
+        _ => false,
+    }
+}
+
+/// Whether a fence body is meant for the addon: it names an addon key and,
+/// when it parses, it is an addon block.
+fn fence_for_addon(body: &str) -> bool {
+    for_addon(body) && json_prefix(body.trim()).is_none_or(|(value, _)| is_addon_value(&value))
+}
+
 /// The first JSON value at the start of `text` and the text after it.
 fn json_prefix(text: &str) -> Option<(Value, &str)> {
     let mut stream = serde_json::Deserializer::from_str(text).into_iter::<Value>();
@@ -628,7 +644,7 @@ fn take_addon_block(text: &str) -> (String, Option<Value>, bool) {
     if let Some(&(open, close)) = fences
         .iter()
         .rev()
-        .find(|(open, close)| for_addon(&lines[open + 1..*close].join("\n")))
+        .find(|(open, close)| fence_for_addon(&lines[open + 1..*close].join("\n")))
     {
         let body = lines[open + 1..close].join("\n");
         let (value, rest) = match json_prefix(body.trim()) {
@@ -649,7 +665,7 @@ fn take_addon_block(text: &str) -> (String, Option<Value>, bool) {
     for &start in &starts {
         let tail = lines[start..].join("\n");
         if let Some((value, rest)) = json_prefix(tail.trim_start()) {
-            if !(value.is_object() || value.is_array()) {
+            if !is_addon_value(&value) {
                 continue;
             }
             let rest = rest.trim();
