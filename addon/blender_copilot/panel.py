@@ -44,6 +44,14 @@ LISTEN_BUTTONS = {
 }
 
 
+def _shown_session(state):
+    """The session that asks go to: the chosen one, else the active one."""
+    for item in state.sessions:
+        if item.get("session") == state.session:
+            return item
+    return next((item for item in state.sessions if item.get("active")), None)
+
+
 class VIEW3D_PT_copilot(bpy.types.Panel):
     """A chat: the guide and the answers above, the input row at the bottom."""
 
@@ -62,6 +70,11 @@ class VIEW3D_PT_copilot(bpy.types.Panel):
         row.prop(wm, "copilot_session", text="")
         row.operator("copilot.new_session", text="", icon="ADD")
         row.operator("copilot.clear_session", text="Clear", icon="TRASH")
+        info = _shown_session(state)
+        if info is not None:
+            p = prefs.addon_prefs(context)
+            pct = getattr(p, "compact_pct", None) if p is not None else None
+            layout.label(text=sm.session_line(info, pct))
 
         if state.guide is not None:
             _draw_guide(layout, state.guide, width)

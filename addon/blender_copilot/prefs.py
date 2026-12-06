@@ -162,7 +162,7 @@ def _lines(col, lines):
         col.label(text=text, icon="CHECKMARK" if ok else "ERROR")
 
 
-def draw_settings(layout, p, status, totals, voices=None):
+def draw_settings(layout, p, status, totals, voices=None, sessions=None):
     """The Settings popup and the Preferences page: p is the preferences."""
     box = layout.box()
     col = box.column(align=True)
@@ -198,6 +198,8 @@ def draw_settings(layout, p, status, totals, voices=None):
     models = sm.codex_models(status)
     if models:
         col.label(text="Codex models here: " + ", ".join(models[:6]))
+    for note in sm.session_notes(sessions):
+        col.label(text=note, icon="INFO")
     row = col.row(align=True)
     for kind, label in sm.CLIS.values():
         op = row.operator("copilot.cli_check", text="Check " + label, icon="PLAY")
@@ -250,9 +252,13 @@ def addon_prefs(context):
     return addon.preferences if addon else None
 
 
-def settings(context):
-    """The Settings values as a dict; the defaults when they cannot be read."""
-    p = addon_prefs(context)
+# The file path settings: the file browser may write a blend-relative path
+# ("//..."), which no child process can open as typed.
+PATH_SETTINGS = ("claude_path", "codex_path", "listen_file", "ffmpeg_path", "whisper_path")
+
+
+def read_settings(p):
+    """The Settings values of the preferences object p, with absolute paths."""
     out = dict(sm.DEFAULTS)
     if p is None:
         return out
@@ -260,7 +266,16 @@ def settings(context):
         value = getattr(p, name, default)
         if isinstance(value, type(default)):
             out[name] = value
+    for name in PATH_SETTINGS:
+        value = str(out.get(name) or "").strip()
+        if value:
+            out[name] = bpy.path.abspath(value)
     return out
+
+
+def settings(context):
+    """The Settings values as a dict; the defaults when they cannot be read."""
+    return read_settings(addon_prefs(context))
 
 
 def set_speak_answers(context, value):

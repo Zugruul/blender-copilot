@@ -193,6 +193,29 @@ def queue_line(position):
     return "Waiting for the answer in front ({})".format(position)
 
 
+def session_line(info, compact_pct=None):
+    """The status line of a session under the drop-down, for example
+    "Busy · 1 waiting · 3 turns · 1,400 / 6,000 tokens · compact at 70 % ·
+    TTFT last 1.05 s"."""
+    parts = [(info.get("state") or "cold").capitalize()]
+    if info.get("queued"):
+        parts.append("{} waiting".format(info["queued"]))
+    parts.append("{} turns".format(info.get("turns", 0)))
+    if info.get("budget"):
+        parts.append("{:,} / {:,} tokens".format(info.get("context_tokens", 0), info["budget"]))
+    pct = info.get("compact_pct", compact_pct)
+    if pct:
+        parts.append("compact at {} %".format(pct))
+    if info.get("ttft_ms_last"):
+        parts.append("TTFT last {:.2f} s".format(info["ttft_ms_last"] / 1000.0))
+    return " · ".join(parts)
+
+
+def session_notes(sessions):
+    """The notes of the sessions (for example a Codex model fallback)."""
+    return [item["note"] for item in sessions or () if item.get("note")]
+
+
 def session_items(sessions):
     """The session drop-down items: (id, label, description); the state is
     added when the session is not ready."""

@@ -20,11 +20,14 @@ PROTOCOL_VERSION = 2
 REPLY_TIMEOUT_S = 25.0
 
 # Request types that wait longer than an ask: transcription runs whisper
-# (core limit 60 s) and a speech may last up to 120 s.
-TIMEOUTS_S = {"listen_stop": 75.0, "transcribe": 75.0, "speak": 130.0}
+# (core limit 60 s), a speech may last up to 120 s, and configure or a status
+# with "cli" runs the CLI status calls (up to 10 s each, 4 calls).
+TIMEOUTS_S = {"listen_stop": 75.0, "transcribe": 75.0, "speak": 130.0,
+              "configure": 50.0, "status": 50.0}
 
 # Replies that are not the last one for their request.
-INTERIM_REPLIES = {("speak", "speaking"), ("ask", "answer_delta"), ("ask", "queued")}
+INTERIM_REPLIES = {("speak", "speaking"), ("ask", "answer_delta"), ("ask", "queued"),
+                   ("configure", "status")}
 
 TEXT_NOT_FOUND = "Rust core not found: set the Core path in the addon preferences."
 TEXT_MISMATCH = "Core version mismatch: rebuild copilot-cli."
@@ -192,7 +195,8 @@ class CoreClient:
     # -- sessions (core feature "sessions") ---------------------------------
 
     def configure(self, sessions):
-        """Sends the session settings; the reply is "configured"."""
+        """Sends the session settings; the core checks the CLIs, then replies
+        with a status line (interim), then "configured"."""
         return self._request({"type": "configure", "sessions": dict(sessions)})
 
     def session_open(self, provider, access, model, warm=False):
@@ -231,9 +235,10 @@ class CoreClient:
         """One "Say OK." turn of a subscription CLI ("claude" or "codex")."""
         return self._request({"type": "cli_check", "kind": kind})
 
-    def status(self, stt=None):
-        """The providers' key state and the voice engines' state."""
-        return self._request({"type": "status", "stt": dict(stt or {})})
+    def status(self, stt=None, cli=False):
+        """The providers' key state and the voice engines' state; with cli the
+        core checks the subscription CLIs again (a sign-in after start)."""
+        return self._request({"type": "status", "stt": dict(stt or {}), "cli": bool(cli)})
 
     def listen_start(self, stt=None):
         """Starts recording the microphone; the reply is "listening"."""
@@ -268,6 +273,13 @@ class CoreClient:
         its memory and guide. Returns the id of the reset_done reply."""
         self.drop_pending()
         return self._request({"type": "reset"})
+
+    def drop(self, request_ids):
+        """Forgets these pending requests: a late reply to one is not returned."""
+        dropped = set(request_ids)
+        for request_id in dropped:
+            self._forget(request_id)
+        self._ready = [e for e in self._ready if e["id"] not in dropped]
 
     def drop_pending(self):
         """Forgets every pending request: a late reply to one is not returned."""

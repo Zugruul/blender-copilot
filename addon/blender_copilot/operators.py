@@ -53,6 +53,10 @@ class _State:
     speech_ask = None  # the ask whose text feeds the speech
     speech_fed = ""  # the text of that ask fed so far
     speech_rest = ""  # its text after the last full sentence
+    speech_owner = None  # the ask of the speech that runs or waits
+    muted = set()  # asks whose late text is never spoken (Stop, a newer ask)
+    ask_sessions = {}  # ask id -> the session it went to (None: Settings)
+    syncing = False  # True while the addon sets the drop-down itself
     session_items = []  # the drop-down items (Blender needs a kept reference)
 
 
@@ -138,6 +142,7 @@ def stop_speaking():
     STATE.speech_ask = None
     STATE.speech_fed = ""
     STATE.speech_rest = ""
+    STATE.speech_owner = None
     if STATE.speak_id is None:
         return
     STATE.speak_id = None
@@ -158,6 +163,9 @@ def _speech_feed(request_id, text, final=False):
     full sentence waits to be spoken; at the end the rest too."""
     if not prefs.settings(bpy.context).get("speak_answers"):
         return
+    if request_id in STATE.muted:
+        return
+    STATE.speech_owner = request_id
     if STATE.speech_ask != request_id:
         STATE.speech = []
         STATE.speech_ask = request_id
@@ -228,12 +236,37 @@ SESSION_REQUESTS = {"configure", "session_open", "session_list", "session_clear"
                     "session_close", "warm", "warm_cancel", "stop", "cli_check"}
 
 
+def _mute_asks(client):
+    """The pending asks and the speech that runs: their late text is never
+    spoken (Stop, a new question)."""
+    if client is not None:
+        STATE.muted.update(client.pending(kinds=("ask",)))
+    if STATE.speech_owner is not None:
+        STATE.muted.add(STATE.speech_owner)
+
+
+def _sync_drop_down():
+    """Shows the session that asks go to: the chosen one when it is listed,
+    else the core's active session, else the placeholder. Blender refuses a
+    value that is not in the items, so it is set again after session_list."""
+    ids = [item.get("session") for item in STATE.sessions]
+    if STATE.session in ids:
+        value = STATE.session
+    else:
+        value = next((item.get("session") for item in STATE.sessions if item.get("active")),
+                     ids[0] if ids else "NONE")
+    STATE.syncing = True
+    try:
+        bpy.context.window_manager.copilot_session = value
+    except (AttributeError, TypeError, ValueError):
+        pass  # The items come with the next session_list.
+    finally:
+        STATE.syncing = False
+
+
 def _set_session(session):
     STATE.session = session
-    try:
-        bpy.context.window_manager.copilot_session = session
-    except (AttributeError, TypeError, ValueError):
-        pass  # The drop-down items come with the next session_list.
+    _sync_drop_down()
 
 
 def _refresh_sessions():
@@ -258,6 +291,10 @@ def _handle_session(request, reply):
         _refresh_sessions()
     elif kind == "sessions":
         STATE.sessions = list(reply.get("sessions") or [])
+        _sync_drop_down()
+    elif kind == "status":
+        # configure checks the CLIs and sends the status line first.
+        STATE.status = reply
     elif kind in ("session_cleared", "session_closed"):
         _refresh_sessions()
     elif kind == "cli_check":
@@ -342,9 +379,9 @@ def _handle(event):
     if reply.get("session"):
         _refresh_sessions()
     if reply.get("stopped"):
-        if STATE.speech_ask == event["id"]:
-            STATE.speech = []
-            STATE.speech_ask = None
+        STATE.muted.add(event["id"])
+        if STATE.speech_owner == event["id"]:
+            stop_speaking()
     elif not is_error:
         highlight.apply(reply.get("highlight"))
         _speech_feed(event["id"], reply.get("text", ""), final=True)
@@ -423,15 +460,22 @@ def _guide_tick():
 
 def _ask(context, client, question, snapshot, shown=None):
     """Sends a question with the provider and model from Settings; stops the
-    speech of the last answer. Returns the request id."""
+    speech of the last answer (the late text of older asks stays silent).
+    Returns the request id."""
+    _mute_asks(client)
     stop_speaking()
     highlight.clear()
     STATE.last_snapshot = snapshot
     llm = sm.llm_field(prefs.settings(context))
-    if STATE.session:
-        request_id = client.ask(question, snapshot, llm=llm, session=STATE.session)
+    # A core that (re)starts now forgets the chosen session (on_core_start),
+    # so the session is read after the start.
+    client.ensure_started()
+    session = STATE.session
+    if session:
+        request_id = client.ask(question, snapshot, llm=llm, session=session)
     else:
         request_id = client.ask(question, snapshot, llm=llm)
+    STATE.ask_sessions[request_id] = session
     text = shown if shown is not None else question
     STATE.questions[request_id] = text
     _note("you", text)
@@ -447,7 +491,12 @@ def _send(context, question, hover=None, button=None, shown=None):
 
 def on_core_start(client):
     """Called after each core start: sends the session settings, then opens
-    the session of Settings, warmed in the background when Pre-warm is on."""
+    the session of Settings, warmed in the background when Pre-warm is on.
+    The session ids of an older core mean nothing to this one."""
+    STATE.session = None
+    STATE.sessions = []
+    STATE.ask_sessions = {}
+    _sync_drop_down()
     settings = prefs.settings(bpy.context)
     client.configure(sm.session_settings(settings))
     provider, access, model = sm.session_target(settings)
@@ -472,6 +521,7 @@ def settings_changed(backend=False):
     drops the chosen session, so the next ask goes to the new backend."""
     if backend:
         STATE.session = None
+        _sync_drop_down()
     client = STATE.client
     if client is not None and client.is_running():
         client.configure(sm.session_settings(prefs.settings(bpy.context)))
@@ -486,6 +536,8 @@ def session_items(self, context):
 
 def session_changed(self, context):
     """The drop-down picked a session: the next asks go to it."""
+    if STATE.syncing:
+        return
     value = getattr(self, "copilot_session", "NONE")
     STATE.session = None if value in ("", "NONE") else value
 
@@ -512,6 +564,9 @@ def shutdown():
     STATE.queued = {}
     STATE.speech = []
     STATE.speech_ask = None
+    STATE.speech_owner = None
+    STATE.muted = set()
+    STATE.ask_sessions = {}
 
 
 class COPILOT_OT_ask(bpy.types.Operator):
@@ -640,8 +695,8 @@ class COPILOT_OT_listen(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _request_status(context):
-    _client(context).status(sm.stt_options(prefs.settings(context)))
+def _request_status(context, cli=False):
+    _client(context).status(sm.stt_options(prefs.settings(context)), cli=cli)
     _ensure_timer()
 
 
@@ -652,7 +707,8 @@ class COPILOT_OT_settings(bpy.types.Operator):
     bl_label = "Settings"
 
     def invoke(self, context, event):
-        _request_status(context)
+        # The CLIs are checked again: a sign-in after start shows here.
+        _request_status(context, cli=True)
         return context.window_manager.invoke_popup(self, width=480)
 
     def draw(self, context):
@@ -660,7 +716,8 @@ class COPILOT_OT_settings(bpy.types.Operator):
         if p is None:
             self.layout.label(text="The addon preferences are not available.", icon="ERROR")
             return
-        prefs.draw_settings(self.layout, p, STATE.status, STATE.totals, STATE.voices)
+        prefs.draw_settings(self.layout, p, STATE.status, STATE.totals, STATE.voices,
+                            sessions=STATE.sessions)
 
     def execute(self, context):
         return {"FINISHED"}
@@ -674,7 +731,7 @@ class COPILOT_OT_refresh_status(bpy.types.Operator):
 
     def execute(self, context):
         STATE.status = None
-        _request_status(context)
+        _request_status(context, cli=True)
         return {"FINISHED"}
 
 
@@ -700,6 +757,7 @@ class COPILOT_OT_stop(bpy.types.Operator):
         client = STATE.client
         if client is not None:
             # Only stop and speak_stop: a warm process stays warm.
+            _mute_asks(client)
             for request_id in sorted(client.pending(kinds=("ask",))):
                 client.stop_ask(request_id)
             _ensure_timer()
@@ -715,13 +773,22 @@ class COPILOT_OT_clear_session(bpy.types.Operator):
 
     def execute(self, context):
         client = STATE.client
+        _mute_asks(client)
         stop_speaking()
         STATE.messages.clear()
         STATE.streams = {}
         STATE.queued = {}
         STATE.memory = None
+        # The asks of this session end with "stopped" in the core; their late
+        # replies must not land in the cleared chat.
+        cleared = sorted(i for i, s in STATE.ask_sessions.items() if s == STATE.session)
+        for request_id in cleared:
+            STATE.ask_sessions.pop(request_id, None)
+            STATE.questions.pop(request_id, None)
         if client is None:
             return {"FINISHED"}
+        if cleared:
+            client.drop(cleared)
         if STATE.session:
             client.session_clear(STATE.session)
         else:

@@ -41,7 +41,8 @@ def register():
     operators.register_keymap()
     operators.register_menu()
     # Pre-warm: start the core (and the session of Settings) soon after load.
-    bpy.app.timers.register(operators.prewarm_tick, first_interval=1.0)
+    # persistent: Blender keeps the timer when a file loads (blender file.blend).
+    bpy.app.timers.register(operators.prewarm_tick, first_interval=1.0, persistent=True)
 
 
 def unregister():

@@ -158,7 +158,7 @@ class VoiceUiTest(unittest.TestCase):
         op = self.ops.COPILOT_OT_settings()
         with mock.patch.object(self.ops, "_client", return_value=self.client):
             op.invoke(context, None)
-        self.client.status.assert_called_once_with(self.sm.stt_options(self.settings))
+        self.client.status.assert_called_once_with(self.sm.stt_options(self.settings), cli=True)
         context.window_manager.invoke_popup.assert_called_once()
 
     # -- chat layout -----------------------------------------------------------
