@@ -60,7 +60,6 @@ class _State:
     ask_sessions = {}  # ask id -> the session it went to (None: Settings)
     syncing = False  # True while the addon sets the drop-down itself
     session_items = []  # the drop-down items (Blender needs a kept reference)
-    local_step = {"key": None, "index": 0}  # the step of an answer without a guide
 
 
 LISTEN_LINES = pm.LISTEN_LINES
@@ -803,11 +802,9 @@ class COPILOT_OT_stop(bpy.types.Operator):
 
 def local_index():
     """The step of the newest answer with steps that the steps box shows
-    (0 for a new answer)."""
+    (0 for a new answer). It is kept in the answer entry itself."""
     entry = pm.steps_entry(STATE.messages)
-    if entry is None or STATE.local_step.get("key") != id(entry):
-        return 0
-    return STATE.local_step.get("index", 0)
+    return entry.get("step_index", 0) if entry is not None else 0
 
 
 def _move_local(delta):
@@ -815,8 +812,7 @@ def _move_local(delta):
     if entry is None:
         return
     total = pm.step_count(STATE.messages)
-    index = min(max(local_index() + delta, 0), total - 1)
-    STATE.local_step = {"key": id(entry), "index": index}
+    entry["step_index"] = min(max(local_index() + delta, 0), total - 1)
 
 
 class COPILOT_OT_step_move(bpy.types.Operator):
