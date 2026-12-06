@@ -9,7 +9,7 @@ Date: 2026-12-06. Lane: blender-copilot-v2, branch feat/v2. This addendum adds t
 - The Rust core runs every audio process as a child process with a time limit. The core gets no new crate and no native build step.
 - The addon owns only the buttons and the state it shows: Listen, Send, the TTS toggle and Settings.
 - The panel is chat-style: answers on top, the input row at the bottom.
-- Settings shows the key status (set or not set, never the value). A key typed in Settings stays in memory for this Blender session only. It goes to the core through the environment of the core process.
+- Settings shows the key status of each LLM provider (set or not set, never the value) and the steps to set the variable on Windows. Settings has no key field: keys come only from environment variables ([plan-v2-providers.md](plan-v2-providers.md)).
 - A file input mode (`transcribe` with a WAV path) and a file output mode (`speak` with `out_file`) let a script test voice in and out without a microphone or speakers.
 - When a tool is missing (no microphone, no ffmpeg, no whisper-cli, no model, no TTS engine), the panel shows a clear message. Typing still works.
 
@@ -22,7 +22,7 @@ Date: 2026-12-06. Lane: blender-copilot-v2, branch feat/v2. This addendum adds t
 | Model | `ggml-base.en.bin` by default; `tiny.en` and `small.en` as options | base.en is accurate enough for short commands and runs in about 1 s for 5 s of speech on a laptop CPU. | `small.en` as the default (488 MB, about 3 times slower) |
 | TTS on Windows | System.Speech through `powershell.exe`, text on stdin | Built into Windows 10 and 11; it has voices with no download. The text goes on stdin, so no text reaches a command line. | An API voice (cost, a key, network) |
 | TTS on Linux | `espeak-ng` from PATH | A small package that most distributions have | Piper (a model download for a nice-to-have) |
-| Key entry | An operator dialog with a `PASSWORD` property that has `SKIP_SAVE`, and an operator that is not `REGISTER` | Blender saves no `SKIP_SAVE` operator property and logs no operator that is not `REGISTER`. The value goes to a Python variable and the property is cleared. | A property in AddonPreferences or on WindowManager (Blender can save both) |
+| Keys | Only from environment variables (`XAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`); Settings shows the status and the Windows steps | The latest instruction (2026-12-06) says "keys only from env vars". An earlier draft of this addendum had an in-memory key entry; it is dropped. | Any key field in Blender (a property can be saved; a typed key can leak into the undo or operator log) |
 
 ## 2. Downloads (pinned, SHA-256 checked)
 
@@ -51,7 +51,7 @@ Each request accepts `v` with the rules of protocol 2. The new types do not chan
 
 | Request | Reply |
 |---|---|
-| `{"type":"status","id":n,"stt":{...},"tts":{...}}` | `status`: `key` (bool), `stt {ready, engine, problem}`, `tts {ready, engine, problem}` |
+| `{"type":"status","id":n,"stt":{...},"tts":{...}}` | `status`: `providers` (each with `key` as a bool, see plan-v2-providers.md), `stt {ready, engine, problem}`, `tts {ready, engine, problem}` |
 | `{"type":"listen_start","id":n,"stt":{...}}` | `listening` at once, or an error |
 | `{"type":"listen_stop","id":n}` | `transcript {text, audio_ms, latency_ms}` from a worker thread, or an error |
 | `{"type":"listen_cancel","id":n}` | `listen_cancelled` |
@@ -71,15 +71,14 @@ Time limits: recording `max_seconds`, then the core stops it; whisper 60 s; ffmp
 - Panel order, top to bottom: guide box (when a guide is active), messages, "Thinking" lines, listen or voice status line, input row (`question` field, **Send**, **Listen** toggle, speaker toggle for TTS), tool row (**Settings**, **New chat**, **Ask here**, **Clear highlight**).
 - Listen pressed: the addon sends `listen_start`; the button shows as pressed with "Listening… 3 s". Pressed again: `listen_stop`; then "Transcribing…". The transcript goes into the question field and is sent as a question. A second press while it waits is ignored.
 - TTS on: each copilot answer (router or LLM) is sent as `speak`. A new question, a new Listen and TTS off send `speak_stop`. The core speaks only the answer text: it removes markdown, links and highlight lines.
-- Settings button: a popup with the key status, **Set key for this session** and **Forget session key**, help to set `XAI_API_KEY` on Windows (`setx XAI_API_KEY "<key>"`, or System Properties > Environment Variables, then restart Blender), Core path, STT options (engine on or off, model, device, language, ffmpeg path, whisper path, voice folder), TTS options (on or off, voice, rate), and **Check voice** (sends `status`).
-- A key set in Settings restarts the core with `XAI_API_KEY` in the environment of the child process only. The conversation memory starts again; the panel says so.
+- Settings button: a popup with the LLM provider and model pickers, the key status of each provider with the Windows steps (`setx ANTHROPIC_API_KEY "<key>"`, or System Properties > Environment Variables, then restart Blender), Core path, STT options (engine on or off, model, device, language, ffmpeg path, whisper path, voice folder), TTS options (on or off, voice, rate), and **Check** (sends `status`).
 
 ## 5. Tests (all run without Blender, a microphone or speakers)
 
 - Core: command lines for ffmpeg (each platform, with and without a device), the dshow device list parser, whisper-cli arguments and output parser, PowerShell and espeak-ng command lines with the rate map, speakable text, tool lookup order, a runner with a time limit (a child that sleeps is killed; a missing binary gives `stt_unavailable`), protocol round trips for every new type.
 - CLI: `serve` answers `status` and `transcribe` with a fake whisper script (Unix tests).
-- Addon: chat layout order, Listen state machine, TTS stop on a new question, Settings draw, key status text, the session key in the core environment only, no key in any saved property or log.
-- Real-Blender smoke: layout order, Settings opens, key status "not set" with nothing leaked, Listen with no device shows the clear message, TTS toggle, the key not in a saved userpref or `.blend` after Set key.
+- Addon: chat layout order, Listen state machine, TTS stop on a new question, Settings draw, key status text, no key in any saved property or log.
+- Real-Blender smoke: layout order, Settings opens, key status "not set" for each provider with nothing leaked, Listen with no device shows the clear message, TTS toggle.
 
 ## 6. Out of scope (later)
 
