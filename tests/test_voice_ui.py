@@ -22,13 +22,15 @@ class _Base:
 class FakeLayout:
     """Records labels, props and operators in drawing order."""
 
-    def __init__(self, log=None):
+    def __init__(self, log=None, kwargs=None):
         self.log = [] if log is None else log
+        # name -> the keyword arguments of its prop() or operator() call
+        self.kwargs = {} if kwargs is None else kwargs
         self.enabled = True
         self.alert = False
 
     def _child(self, *args, **kwargs):
-        return FakeLayout(self.log)
+        return FakeLayout(self.log, self.kwargs)
 
     row = column = box = split = _child
 
@@ -37,13 +39,18 @@ class FakeLayout:
 
     def prop(self, data, name, **kwargs):
         self.log.append(("prop", name))
+        self.kwargs[name] = dict(kwargs, alert=self.alert, enabled=self.enabled)
 
     def operator(self, idname, **kwargs):
         self.log.append(("operator", idname))
+        self.kwargs[idname] = dict(kwargs, alert=self.alert, enabled=self.enabled)
         return types.SimpleNamespace()
 
     def separator(self, **kwargs):
         pass
+
+    def separator_spacer(self):
+        self.log.append(("spacer", ""))
 
     def kinds(self, kind):
         return [v for k, v in self.log if k == kind]
@@ -163,25 +170,133 @@ class VoiceUiTest(unittest.TestCase):
 
     # -- chat layout -----------------------------------------------------------
 
-    def test_the_panel_is_a_chat_answers_above_input_below(self):
-        self.ops.STATE.messages = [{"role": "copilot", "text": "Press E.", "meta": "",
-                                    "show_me_tab": None}]
-        self.ops.STATE.listen = "listening"
-        context = mock.MagicMock()
+    def _draw(self, cls=None):
         layout = FakeLayout()
-        panel = self.panel.VIEW3D_PT_copilot()
+        panel = (cls or self.panel.VIEW3D_PT_copilot)()
         panel.layout = layout
         with mock.patch.object(self.prefs, "addon_prefs",
                                return_value=types.SimpleNamespace(**self.sm.DEFAULTS)), \
                 mock.patch.object(self.panel, "panel_wrap_width", return_value=40):
-            panel.draw(context)
+            panel.draw(mock.MagicMock())
+        return layout
+
+    def test_the_panel_is_toolbar_input_then_the_answer(self):
+        self.ops.STATE.messages = [{"role": "copilot", "text": "Press E.", "meta": "",
+                                    "show_me_tab": None}]
+        self.ops.STATE.listen = "listening"
+        layout = self._draw()
         flat = [v for _, v in layout.log]
-        order = [flat.index(x) for x in ("Press E.", "Listening… press Stop to send",
-                                         "copilot_question", "copilot.ask", "copilot.listen",
-                                         "speak_answers", "copilot.settings",
-                                         "copilot.new_chat", "copilot.ask_here",
-                                         "copilot.clear_highlight")]
+        order = [flat.index(x) for x in ("copilot.listen", "speak_answers",
+                                         "copilot.ask_here", "copilot.clear_highlight",
+                                         "copilot.new_chat", "copilot.settings",
+                                         "Listening… press Stop to send",
+                                         "copilot_question", "copilot.ask", "Press E.")]
         self.assertEqual(order, sorted(order), flat)
+        kw = layout.kwargs
+        self.assertEqual(kw["copilot.clear_highlight"]["icon"], "HIDE_ON")
+        self.assertEqual(kw["copilot.new_chat"]["icon"], "FILE_NEW")
+        self.assertEqual(kw["copilot.listen"]["icon"], "SNAP_FACE")
+        self.assertTrue(kw["copilot.listen"]["alert"])
+        for name in ("copilot.listen", "copilot.ask_here", "copilot.clear_highlight",
+                     "copilot.new_chat", "copilot.settings", "copilot.ask"):
+            self.assertEqual(kw[name]["text"], "", name)
+
+    def test_the_toolbar_draws_the_speak_toggle(self):
+        kw = self._draw().kwargs["speak_answers"]
+        self.assertEqual((kw["text"], kw["icon"], kw["toggle"]), ("", "SPEAKER", True))
+
+    def test_a_running_ask_puts_stop_in_place_of_send(self):
+        self.client.pending.return_value = {11: 0.0}
+        self.client.elapsed.return_value = 3.4
+        layout = self._draw()
+        ops = layout.kinds("operator")
+        self.assertIn("copilot.stop", ops)
+        self.assertNotIn("copilot.ask", ops)
+        self.assertIn("Thinking… 3.4 s (#11)", layout.kinds("label"))
+        self.assertTrue(layout.kwargs["copilot.stop"]["alert"])
+
+    def test_the_main_panel_has_no_session_details(self):
+        self.ops.STATE.memory = {"turns": 1, "tokens": 2, "budget": 3}
+        layout = self._draw()
+        self.assertNotIn("copilot_session", layout.kinds("prop"))
+        self.assertNotIn("copilot.new_session", layout.kinds("operator"))
+        self.assertFalse([t for t in layout.kinds("label") if t.startswith("Memory")])
+
+    def test_the_details_sub_panel_holds_the_session_controls(self):
+        self.ops.STATE.memory = {"turns": 1, "tokens": 2, "budget": 3}
+        cls = self.panel.VIEW3D_PT_copilot_details
+        self.assertEqual(cls.bl_parent_id, "VIEW3D_PT_copilot")
+        self.assertIn("DEFAULT_CLOSED", cls.bl_options)
+        layout = self._draw(cls)
+        self.assertIn("copilot_session", layout.kinds("prop"))
+        self.assertEqual(layout.kwargs["copilot.new_session"]["icon"], "ADD")
+        self.assertEqual(layout.kwargs["copilot.clear_session"]["icon"], "TRASH")
+        self.assertIn("Memory: 1 turns · 2/3 tokens", layout.kinds("label"))
+
+    def test_the_details_header_shows_the_status_word(self):
+        self.ops.STATE.session = "s1"
+        self.ops.STATE.sessions = [{"session": "s1", "state": "dead", "turns": 0}]
+        layout = FakeLayout()
+        panel = self.panel.VIEW3D_PT_copilot_details()
+        panel.layout = layout
+        panel.draw_header_preset(mock.MagicMock())
+        self.assertEqual(layout.kinds("label"), ["Starts on the next question"])
+
+    def test_the_history_sub_panel_holds_older_messages(self):
+        self.ops.STATE.messages = [
+            {"role": "you", "text": "old q", "meta": "", "show_me_tab": None},
+            {"role": "copilot", "text": "old a", "meta": "", "show_me_tab": None},
+            {"role": "you", "text": "new q", "meta": "", "show_me_tab": None},
+            {"role": "copilot", "text": "new a", "meta": "", "show_me_tab": None}]
+        cls = self.panel.VIEW3D_PT_copilot_history
+        self.assertEqual(cls.bl_parent_id, "VIEW3D_PT_copilot")
+        self.assertIn("DEFAULT_CLOSED", cls.bl_options)
+        self.assertTrue(cls.poll(mock.MagicMock()))
+        main = self._draw().kinds("label")
+        self.assertNotIn("old a", main)
+        self.assertIn("new a", main)
+        history = self._draw(cls).kinds("label")
+        self.assertIn("old a", history)
+        self.assertNotIn("new a", history)
+        header = FakeLayout()
+        panel = cls()
+        panel.layout = header
+        panel.draw_header(mock.MagicMock())
+        self.assertEqual(header.kinds("label"), ["History (2)"])
+
+    def test_the_sub_panels_register_after_the_main_panel(self):
+        names = [c.__name__ for c in self.panel.CLASSES]
+        self.assertEqual(names, ["VIEW3D_PT_copilot", "VIEW3D_PT_copilot_history",
+                                 "VIEW3D_PT_copilot_details"])
+
+    # -- tooltips --------------------------------------------------------------
+
+    def test_each_drawn_operator_has_a_tooltip(self):
+        drawn = ["listen", "ask_here", "clear_highlight", "new_chat", "settings", "ask",
+                 "stop", "guide_back", "guide_next", "guide_done", "guide_stop", "show_me",
+                 "new_session", "clear_session"]
+        by_id = {getattr(c, "bl_idname", None): c for c in self.ops.CLASSES}
+        for name in drawn:
+            cls = by_id["copilot." + name]
+            self.assertTrue((cls.__doc__ or "").strip(), name)
+        speak = [c.kwargs for c in self.bpy.props.BoolProperty.call_args_list
+                 if c.kwargs.get("name") == "Speak answers"]
+        self.assertTrue(speak and speak[0].get("description"), speak)
+
+    def test_the_listen_tooltip_says_the_state(self):
+        texts = set()
+        for listen in ("idle", "starting", "listening", "transcribing"):
+            self.ops.STATE.listen = listen
+            texts.add(self.ops.COPILOT_OT_listen.description(mock.MagicMock(), None))
+        self.assertEqual(len(texts), 4)
+        self.ops.STATE.listen = "idle"
+        self.assertEqual(self.ops.COPILOT_OT_listen.description(mock.MagicMock(), None),
+                         "Listen: ask by voice")
+
+    def test_the_show_me_tooltip_names_the_tab(self):
+        props = types.SimpleNamespace(tab="MATERIAL")
+        self.assertEqual(self.ops.COPILOT_OT_show_me.description(mock.MagicMock(), props),
+                         "Show me: open the Material tab")
 
     # -- listen ------------------------------------------------------------------
 
@@ -288,9 +403,7 @@ class VoiceUiTest(unittest.TestCase):
         guide = {"id": "g1", "title": "Give it a color", "step": 3, "total": 3,
                  "steps": [{"text": "a"}, {"text": "b"}, {"text": "c"}]}
         self.ops.STATE.guide = guide
-        layout = FakeLayout()
-        with mock.patch.object(self.panel, "panel_wrap_width", return_value=40):
-            self.panel._draw_guide(layout, guide, 40)
+        layout = self._draw()
         self.assertIn("copilot.guide_done", layout.kinds("operator"))
         self.assertNotIn("copilot.guide_next", layout.kinds("operator"))
         with mock.patch.object(self.ops, "_guide_snapshot", return_value={}):
@@ -306,8 +419,8 @@ class VoiceUiTest(unittest.TestCase):
     def test_a_middle_guide_step_shows_next(self):
         guide = {"id": "g1", "title": "t", "step": 2, "total": 3,
                  "steps": [{"text": "a"}, {"text": "b"}, {"text": "c"}]}
-        layout = FakeLayout()
-        self.panel._draw_guide(layout, guide, 40)
+        self.ops.STATE.guide = guide
+        layout = self._draw()
         self.assertIn("copilot.guide_next", layout.kinds("operator"))
         self.assertNotIn("copilot.guide_done", layout.kinds("operator"))
 

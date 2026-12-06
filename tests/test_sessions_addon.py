@@ -544,7 +544,7 @@ class SessionUiTest(unittest.TestCase):
                          "Busy · 1 waiting · 3 turns · 1,400 / 6,000 tokens · "
                          "compact at 70 % · TTFT last 1.05 s")
         layout = FakeLayout()
-        panel = self.panel.VIEW3D_PT_copilot()
+        panel = self.panel.VIEW3D_PT_copilot_details()
         panel.layout = layout
         with mock.patch.object(self.prefs, "addon_prefs",
                                return_value=types.SimpleNamespace(**self.sm.DEFAULTS)), \
