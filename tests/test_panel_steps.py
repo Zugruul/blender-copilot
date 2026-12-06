@@ -349,3 +349,23 @@ class StripBlockClassTest(unittest.TestCase):
         self.assertEqual(pm.strip_addon_block('1. Press E.\n```json'), "1. Press E.")
         self.assertEqual(pm.strip_addon_block('1. Press E.\n```\n{"steps": []}\n```'),
                          "1. Press E.")
+
+
+class AmountIsNoKeyTest(unittest.TestCase):
+    """Review 1 finding 3: a number that is an amount is no key cap."""
+
+    def test_or_with_an_amount_gives_no_cap(self):
+        self.assertEqual(pm.key_caps("Press G, move 1 or 2 units"), [["EVENT_G"]])
+        self.assertEqual(pm.key_caps("Press G, then move it 1 or 2"), [["EVENT_G"]])
+
+    def test_an_amount_after_then_or_press_gives_no_cap(self):
+        self.assertEqual(pm.key_caps("Press R, then 2 times"), [["EVENT_R"]])
+        self.assertEqual(pm.key_caps("Hold 2 seconds, then press E"), [["EVENT_E"]])
+        self.assertEqual(pm.key_caps("Press S, then 2 %"), [["EVENT_S"]])
+
+    def test_digit_keys_still_work(self):
+        self.assertEqual(pm.key_caps("Press 1 or 2 for the select mode"),
+                         [["EVENT_ONEKEY"], ["EVENT_TWOKEY"]])
+        self.assertEqual(pm.key_caps("Press Alt+A, then 3"),
+                         [["EVENT_ALT", "EVENT_A"], ["EVENT_THREEKEY"]])
+        self.assertEqual(pm.key_caps("Press G, then X"), [["EVENT_G"], ["EVENT_X"]])
