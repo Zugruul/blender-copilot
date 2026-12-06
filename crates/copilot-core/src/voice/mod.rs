@@ -571,7 +571,12 @@ impl Voice {
         let env: Vec<(&str, String)> = env.into_iter().collect();
         let running = Running::spawn(&program, &args, StdinMode::Text(spoken), &env)
             .map_err(|e| CoreError::TtsFailed(format!("the voice did not start: {e:?}")))?;
-        self.lock().speaking = Some((id, running));
+        // Store and stop under one lock: a speech that started at the same
+        // time is killed, not dropped while it still talks.
+        let replaced = self.lock().speaking.replace((id, running));
+        if let Some((_, mut old)) = replaced {
+            old.kill();
+        }
         let deadline = Instant::now() + SPEAK_TIMEOUT;
         loop {
             {
