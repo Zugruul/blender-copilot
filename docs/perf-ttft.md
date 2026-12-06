@@ -35,8 +35,10 @@ Cold: spawn plus the first question. Warm-process: a process warmed 1.5 s before
    with the quotes and stops with "invalid transport". The core now uses the bare key. An
    MCP server whose name is not a bare key is left to the MCP status check. The app-server
    uses 5,709 input tokens for each turn.
-3. **The API backends were not measured.** This machine has no API key. The API path
-   does not stream, so its TTFT is the whole reply.
+3. **The API backends were not measured.** This machine has no API key, so the rows say
+   "no key". The API answers now stream (the SSE modes of the Anthropic Messages API and
+   of the xAI and OpenAI Responses APIs). With a key set, `perf` measures their TTFT as
+   the wall-clock time to the first streamed delta.
 4. **Windows was not measured** in this run.
 
 ## The plan's preliminary numbers (for comparison)

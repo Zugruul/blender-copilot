@@ -243,20 +243,35 @@ fn measure_api(provider: ProviderId, runs: usize) -> String {
     };
     let mut m = Measures {
         model: model.to_string(),
-        note: Some("(no streaming: TTFT is the whole reply)".to_string()),
         ..Measures::default()
     };
+    let stop = std::sync::atomic::AtomicBool::new(false);
     for (i, question) in QUESTIONS.iter().cycle().take(runs).enumerate() {
         let started = std::time::Instant::now();
-        match client.ask(&choice, question, &ContextSnapshot::default(), &[]) {
-            Ok(answer) => {
-                let ms = started.elapsed().as_secs_f64() * 1000.0;
-                m.total.push(ms);
-                m.input.push(answer.tokens.input as f64);
+        // The streaming mode: TTFT is the wall-clock time to the first delta.
+        let mut first: Option<f64> = None;
+        let streamed = client.ask_stream(
+            &choice,
+            question,
+            &ContextSnapshot::default(),
+            &[],
+            &mut |piece| {
+                if first.is_none() && !piece.is_empty() {
+                    first = Some(started.elapsed().as_secs_f64() * 1000.0);
+                }
+            },
+            &stop,
+        );
+        match streamed {
+            Ok(streamed) => {
+                let total = started.elapsed().as_secs_f64() * 1000.0;
+                let ttft = first.unwrap_or(total);
+                m.total.push(total);
+                m.input.push(streamed.answer.tokens.input as f64);
                 if i == 0 {
-                    m.cold.push(ms);
+                    m.cold.push(ttft);
                 } else {
-                    m.warm_turn.push(ms);
+                    m.warm_turn.push(ttft);
                 }
             }
             Err(error) => return failed_row(&backend, model, &format!("error: {error}")),
