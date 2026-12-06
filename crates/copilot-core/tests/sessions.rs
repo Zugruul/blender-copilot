@@ -1068,3 +1068,94 @@ fn a_slow_codex_start_is_a_timeout_and_the_next_ask_replays_the_kept_turns() {
         "{last}"
     );
 }
+
+// -- Review round 2 ----------------------------------------------------------
+
+/// A Claude Code fake that starts signed out (cached at configure) and then
+/// signs in with a slow `auth status` (`delay` s); the recheck interval is 0.
+fn slow_check_session(delay: &str) -> (Session, Fake, std::path::PathBuf) {
+    let dir = common::tempdir("modefile");
+    let mode_file = dir.join("mode");
+    std::fs::write(&mode_file, "signed_out").unwrap();
+    let mode_path = mode_file.display().to_string();
+    let fake = Fake::new(
+        "claude",
+        &["--mode-file", &mode_path, "--auth-delay", delay],
+    );
+    let s = no_key();
+    let mut cfg = claude_cfg(&fake);
+    cfg["limits_ms"]["cli_recheck"] = json!(0);
+    configure(&s, cfg);
+    (s, fake, mode_file)
+}
+
+fn run_task_thread(s: &Arc<Session>, d: Dispatch) -> thread::JoinHandle<Vec<Value>> {
+    let Dispatch::Task(task) = d else {
+        panic!("expected a task, got {d:?}");
+    };
+    let s = Arc::clone(s);
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        s.run_task(task, &mut |r| out.push(to_value(r)));
+        out
+    })
+}
+
+#[test]
+fn stop_reaches_an_ask_that_waits_for_its_cli_check() {
+    let (s, fake, mode_file) = slow_check_session("1.5");
+    let s = Arc::new(s);
+    std::fs::write(&mode_file, "normal").unwrap();
+    let handle = run_task_thread(&s, dispatch(&s, &claude_ask(1, "zzq one")));
+    thread::sleep(Duration::from_millis(300));
+    let v = reply(dispatch(&s, r#"{"type":"stop","id":2,"ask":1}"#));
+    assert_eq!(v["found"], true, "{v}");
+    let out = handle.join().unwrap();
+    let a = answer(&out);
+    assert_eq!(a["stopped"], true, "{a}");
+    assert!(fake.claude_turns().is_empty(), "no turn after Stop");
+    assert_eq!(sessions(&s)[0]["turns"], 0);
+}
+
+#[test]
+fn clear_reaches_an_ask_that_waits_for_its_cli_check() {
+    let (s, fake, mode_file) = slow_check_session("1.5");
+    let s = Arc::new(s);
+    // The first ask opens s1 (signed out, so it answers the CLI form).
+    run(&s, &claude_ask(1, "zzq one"));
+    std::fs::write(&mode_file, "normal").unwrap();
+    let handle = run_task_thread(&s, dispatch(&s, &claude_ask(2, "zzq two")));
+    thread::sleep(Duration::from_millis(300));
+    let v = reply(dispatch(
+        &s,
+        r#"{"type":"session_clear","id":3,"session":"s1"}"#,
+    ));
+    assert_eq!(v["type"], "session_cleared");
+    let out = handle.join().unwrap();
+    let a = answer(&out);
+    assert_eq!(a["stopped"], true, "{a}");
+    assert!(
+        a["reason"].as_str().unwrap().contains("context cleared"),
+        "{a}"
+    );
+    assert!(fake.claude_turns().is_empty());
+    assert_eq!(
+        sessions(&s)[0]["turns"],
+        0,
+        "the cleared memory stays empty"
+    );
+}
+
+#[test]
+fn a_router_answer_never_waits_for_a_cli_check() {
+    let (s, _fake, _mode_file) = slow_check_session("3");
+    let started = Instant::now();
+    let d = dispatch(&s, &claude_ask(1, "how do I extrude?"));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    let v = reply(d);
+    assert_eq!(v["source"], "router", "{v}");
+}

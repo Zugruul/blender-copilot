@@ -428,7 +428,7 @@ class SessionUiTest(unittest.TestCase):
     def test_the_configure_status_line_fills_settings(self):
         status = {"type": "status", "cli": [{"kind": "claude", "text": "signed in (max)"}]}
         self.ops._handle(self._reply(4, "configure", **status))
-        self.assertEqual(self.ops.STATE.status, status)
+        self.assertEqual(self.ops.STATE.status["cli"], status["cli"])
 
     def test_stop_mutes_a_late_delta(self):
         self.settings.update(speak_answers=True)
@@ -596,6 +596,33 @@ class SessionUiTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[0].kwargs.get("persistent"), True)
 
+    # -- review round 2 -------------------------------------------------------
+
+    def test_the_configure_status_line_keeps_the_voice_status(self):
+        real = {"type": "status", "providers": [{"id": "xai", "key": False}],
+                "stt": {"ready": True, "engine": "whisper.cpp"},
+                "tts": {"ready": True, "engine": "espeak-ng"},
+                "cli": [], "access": []}
+        self.ops._handle(self._reply(3, "status", **real))
+        line = {"type": "status", "providers": [{"id": "xai", "key": False}],
+                "stt": {"ready": False, "problem": "ffmpeg was not found"},
+                "tts": {"ready": True, "engine": "espeak-ng"},
+                "cli": [{"kind": "claude", "text": "signed in (max)"}],
+                "access": [{"provider": "anthropic", "label": "Auto: API key"}]}
+        self.ops._handle(self._reply(4, "configure", **line))
+        status = self.ops.STATE.status
+        self.assertEqual(status["stt"], real["stt"], "the voice status stays")
+        self.assertEqual(status["cli"], line["cli"])
+        self.assertEqual(status["access"], line["access"])
+
+    def test_a_first_configure_status_line_shows_no_voice_status(self):
+        line = {"type": "status", "stt": {"ready": False, "problem": "ffmpeg was not found"},
+                "tts": {"ready": True}, "cli": [{"kind": "claude", "text": "x"}],
+                "access": []}
+        self.ops._handle(self._reply(4, "configure", **line))
+        self.assertNotIn("stt", self.ops.STATE.status)
+        self.assertNotIn("tts", self.ops.STATE.status)
+        self.assertEqual(self.ops.STATE.status["cli"], line["cli"])
 
 if __name__ == "__main__":
     unittest.main()

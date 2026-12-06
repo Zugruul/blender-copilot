@@ -32,7 +32,8 @@ each start, when it exists (a test can sign the fake in or out).
 A summary run is a run without --input-format: one input on stdin, then the
 init line and the result as stream-json.
 
---summary-delay S makes a summary run wait S seconds. Before each result the
+--summary-delay S makes a summary run wait S seconds. --auth-delay S makes
+`auth status` wait S seconds before it answers. Before each result the
 log gets {"sent_result": N}.
 """
 
@@ -50,7 +51,7 @@ BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL
 
 def parse(argv):
     opts = {"log": None, "mode": "normal", "first": 0.0, "gap": 0.0, "deltas": 3,
-            "summary-delay": 0.0}
+            "summary-delay": 0.0, "auth-delay": 0.0}
     rest = []
     i = 0
     while i < len(argv):
@@ -59,7 +60,7 @@ def parse(argv):
             rest = argv[i + 1:]
             break
         key = arg.lstrip("-")
-        if key in ("first", "gap", "summary-delay"):
+        if key in ("first", "gap", "summary-delay", "auth-delay"):
             opts[key] = float(argv[i + 1])
         elif key == "deltas":
             opts[key] = int(argv[i + 1])
@@ -104,6 +105,8 @@ def status_commands():
     if ARGS[:2] == ["auth", "status"]:
         if "auth_hang" in MODES:
             time.sleep(60)
+        if OPTS["auth-delay"]:
+            time.sleep(OPTS["auth-delay"])
         signed_in = "signed_out" not in MODES
         print(json.dumps({"loggedIn": signed_in, "authMethod": "claude.ai" if signed_in else None,
                           "apiProvider": "firstParty", "subscriptionType": "max",
