@@ -177,7 +177,7 @@ class SessionClientTest(unittest.TestCase):
         ]
         events = wait_for(client, lambda e: {x["id"] for x in e if x["reply"].get("type")
                                              != "answer_delta"} >= set(sent))
-        lines = {e["id"]: e["reply"]["request"] for e in events}
+        lines = {e["id"]: e["reply"]["request"] for e in events if "request" in e["reply"]}
         self.assertEqual(lines[sent[0]]["sessions"], {"anthropic_access": "cli"})
         self.assertEqual(lines[sent[1]]["backend"], {"provider": "anthropic", "access": "cli"})
         self.assertEqual((lines[sent[1]]["model"], lines[sent[1]]["warm"]), ("haiku", True))
