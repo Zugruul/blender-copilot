@@ -333,11 +333,8 @@ class BpyGlueTest(unittest.TestCase):
         self.assertIn("mode", snap)
 
 
-if __name__ == "__main__":
-    unittest.main()
+    # -- v2: pulse timer and region handlers ------------------------------------
 
-
-class PulseTimerTest(BpyGlueTest):
     def test_pulse_timer_is_added_and_removed(self):
         hl = self.highlight
         hl.apply({"kind": "viewport_point", "keys": ["E"]})
@@ -367,3 +364,7 @@ class PulseTimerTest(BpyGlueTest):
         hl = self.highlight
         hl.STATE.plan = None
         self.assertIsNone(hl._pulse_tick())
+
+
+if __name__ == "__main__":
+    unittest.main()
