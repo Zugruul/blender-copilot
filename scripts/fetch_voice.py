@@ -134,16 +134,45 @@ def extract_zip(archive, root, only=None, flatten=False):
                 shutil.copyfileobj(src, out)
 
 
-def extract_tar(archive, root):
-    """Extracts a .tar.gz into root, refusing links and paths outside it."""
+def _strip(name, strip_top):
+    norm = posixpath.normpath(name.replace("\\", "/"))
+    if not strip_top:
+        return norm
+    parts = norm.split("/", 1)
+    return parts[1] if len(parts) == 2 else ""
+
+
+def _safe_link(root, target, linkname):
+    """A symlink target must be relative and resolve inside root."""
+    norm = posixpath.normpath(linkname.replace("\\", "/"))
+    if (not linkname or norm.startswith("/") or ":" in norm or norm == ".."
+            or norm.startswith("../") or "/../" in "/" + linkname + "/"):
+        raise UnsafeArchive(f"link {linkname!r} leaves the folder")
+    real_root = os.path.realpath(root)
+    resolved = os.path.realpath(os.path.join(os.path.dirname(target), *norm.split("/")))
+    if not resolved.startswith(real_root + os.sep):
+        raise UnsafeArchive(f"link {linkname!r} leaves the folder")
+
+
+def extract_tar(archive, root, strip_top=False):
+    """Extracts a .tar.gz into root. strip_top drops the first folder of each
+    member. Relative symlinks inside root are kept (the .so links whisper-cli
+    needs); hard links, devices and links that leave root are refused."""
     with tarfile.open(archive, "r:gz") as t:
-        members = t.getmembers()
-        for m in members:
-            _safe_target(root, m.name)
-            if m.issym() or m.islnk() or m.isdev():
-                raise UnsafeArchive(f"link or device member {m.name!r}")
-        for m in members:
-            target = _safe_target(root, m.name)
+        plan_files, plan_links = [], []
+        for m in t.getmembers():
+            name = _strip(m.name, strip_top)
+            if not name or name == ".":
+                continue
+            target = _safe_target(root, name)
+            if m.issym():
+                _safe_link(root, target, m.linkname)
+                plan_links.append((target, m.linkname))
+            elif m.islnk() or m.isdev() or m.isfifo():
+                raise UnsafeArchive(f"hard link or device member {m.name!r}")
+            elif m.isfile() or m.isdir():
+                plan_files.append((target, m))
+        for target, m in plan_files:
             if m.isdir():
                 os.makedirs(target, exist_ok=True)
                 continue
@@ -152,6 +181,11 @@ def extract_tar(archive, root):
                 shutil.copyfileobj(src, out)
             if m.mode & 0o111:
                 os.chmod(target, 0o755)
+        for target, linkname in plan_links:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                os.remove(target)
+            os.symlink(linkname, target)
 
 
 def plan(platform, model, ffmpeg):
@@ -204,7 +238,7 @@ def main(argv=None):
             if action == "zip":
                 extract_zip(archive, os.path.join(dest, "whisper"))
             elif action == "tar":
-                extract_tar(archive, os.path.join(dest, "whisper"))
+                extract_tar(archive, os.path.join(dest, "whisper"), strip_top=True)
             elif action == "ffmpeg":
                 extract_zip(archive, os.path.join(dest, "ffmpeg", "bin"),
                             only=("bin/ffmpeg.exe",), flatten=True)
