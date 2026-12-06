@@ -654,6 +654,7 @@ const INTENTS: &[Intent] = &[
         phrases: &[
             "render",
             "render image",
+            "render ~ image",
             "rendering",
             "take picture",
             "make picture",
@@ -815,6 +816,9 @@ const INTENTS: &[Intent] = &[
             "save render",
             "save rendered image",
             "save image",
+            "save ~ picture",
+            "save ~ render",
+            "save ~ image",
         ],
         keys: &["Shift", "Alt", "S"],
         steps: "In the render window (F11 shows it again), open Image > Save As \
