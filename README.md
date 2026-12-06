@@ -9,11 +9,11 @@ API keys come from environment variables only (`XAI_API_KEY`, `ANTHROPIC_API_KEY
 
 ## How it works
 
-1. You type a question in the 3D Viewport sidebar (N) > **Copilot** tab and click **Send**, or click **Listen**, say the question and click **Stop** ([Voice](#voice)), or press **Alt+F1** over any editor (**Ask here**), or right-click a button and pick **Ask Copilot about this**. The panel is a chat: the answers are above, the input row is at the bottom.
+1. You type a question in the 3D Viewport sidebar (N) > **Copilot** tab and click **Send**, or click **Listen**, say the question and click **Stop** ([Voice](#voice)), or press **Alt+F1** over any editor (**Ask here**), or right-click a button and pick **Ask Copilot about this**. The panel has an icon row on top (Listen, Speak, Ask here, Clear highlight, New chat, Settings; hover an icon for its tooltip), then the input row, the guide and the newest answer. Older messages are in **History**, and the session, memory and totals in **Details**: both start closed.
 2. The addon sends the question and a context snapshot (mode, active object, selection details, select mode, editor, Properties tab, recent operators, the area under the mouse, the right-clicked button or tool) to the core: one JSON line on stdin of the child process `copilot-cli serve --stdio` (protocol 2, [docs/v2.md](docs/v2.md)).
 3. The core's keyword router answers common questions (50 intents: extrude, bevel, loop cut, modifiers, materials, UV unwrap, ...) in under 1 ms, offline, at $0. It also knows beginner words ("make the top smaller", "make it pointy", "give it a color"). It answers only when exactly one intent matches and the question names no other target (view, camera, modifier, ...); mixed questions go to the LLM. A right-click on a toolbar tool is answered by the router too.
 4. Some answers are guides: "Step 1 of 3" with **Back**, **Next** and **Stop guide**. A step moves on by itself when Blender shows that it is done (for example Edit Mode is on, or one face is selected).
-5. Other questions go to the LLM provider chosen in **Settings** ([Providers](#llm-providers): xAI, Anthropic or OpenAI), with the last turns of the conversation (8 turns, 1,200 tokens, RAM only; **New chat** clears them). A follow-up such as "and in Edit Mode?" goes to the LLM with that history. The panel shows the source, latency, tokens and cost of each answer, and a session total per provider. Without a key for the chosen provider, the core answers at once with the key help and a "Did you mean" for a near shortcut answer.
+5. Other questions go to the LLM provider chosen in **Settings** ([Providers](#llm-providers): xAI, Anthropic or OpenAI), with the last turns of the conversation (8 turns, 1,200 tokens, RAM only; **New chat** clears them). A follow-up such as "and in Edit Mode?" goes to the LLM with that history. The panel shows the source, latency, tokens and cost of each answer (no dollar value for a subscription answer), and **Details** shows a session total per provider. Without a key for the chosen provider, the core answers at once with the key help and a "Did you mean" for a near shortcut answer.
 6. The addon shows where to act: a pulsing key label and ring at the selection centre in the viewport, an outline of a region (toolbar, header, sidebar, Properties tab column) with an optional key label, an outline of the area you asked about, a status-bar hint, and a **Show me** button that switches the Properties tab. A ring on one button or tab is not possible: Blender's Python API gives no rectangle for it, so the panel adds a line that says where to look.
 
 7. With the speaker toggle on, the system voice reads each answer aloud. A new question or the toggle stops it.
@@ -66,7 +66,7 @@ The zip holds no core binary, for two reasons:
    - PowerShell or cmd: `setx XAI_API_KEY "<your key>"` (or `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
    - Or: System Properties > Environment Variables > User variables > New.
    - Close and start Blender again: a running Blender does not see a new variable.
-6. Close the Preferences window (Blender saves the preferences by itself). Put the mouse on the 3D Viewport and press N: the sidebar opens, often on its **Item** tab. Click the vertical **Copilot** tab at the right edge of the sidebar. Click the text field at the bottom, type a question (for example `how do I extrude?`), press Enter, then click **Send**.
+6. Close the Preferences window (Blender saves the preferences by itself). Put the mouse on the 3D Viewport and press N: the sidebar opens, often on its **Item** tab. Click the vertical **Copilot** tab at the right edge of the sidebar. Click the text field under the icon row, type a question (for example `how do I extrude?`), press Enter, then click **Send**.
 7. Click the gear button under the input row (**Settings**). Pick the provider and the model. The popup shows for each provider "key set" or "key not set (VARIABLE)" and the `setx` line for a missing key. It never shows a key and has no key field.
 8. Optional: voice input and speech, see [Voice](#voice).
 
@@ -99,12 +99,12 @@ Open questions go to one of three providers. Pick it in the Copilot panel > gear
 - Set a key on Windows with `setx ANTHROPIC_API_KEY "<your key>"`, then restart Blender. On Linux, export it in the shell that starts Blender.
 - Settings shows "key set" or "key not set" for each provider, never the value. The core reads the key at each call, never logs or stores it, and its `Debug` output redacts it.
 - Without a key for the chosen provider, shortcut answers still work and open questions get the key help at once.
-- Each answer shows its provider, latency, tokens and cost. The panel shows the session total per provider.
+- Each answer shows its provider, latency, tokens and cost. **Details** shows the session total per provider.
 - Details: [docs/plan-v2-providers.md](docs/plan-v2-providers.md).
 
 ## Voice
 
-**Listen** records the microphone; click it again (**Stop**) and the core transcribes the speech with whisper.cpp on your computer and sends the text as the question. The speaker toggle next to it reads the answers aloud with the system voice (Windows SAPI, espeak-ng on Linux, `say` on macOS). No audio leaves the computer. Both are optional: without the tools, the panel shows what is missing and typing still works.
+**Listen** records the microphone; click it again (**Stop**) and the core transcribes the speech with whisper.cpp on your computer and sends the text as the question. The speaker toggle in the icon row reads the answers aloud with the system voice (Windows SAPI, espeak-ng on Linux, `say` on macOS). No audio leaves the computer. Both are optional: without the tools, the panel shows what is missing and typing still works.
 
 Windows steps:
 

@@ -4,6 +4,8 @@ The page with all 10 options as tabs: [../panel-ux.html](../panel-ux.html) (hub 
 
 **Decision (2026-12-06): Option 06, Icon toolbar.** The user's notes: buttons take less space than today; each button shows a tooltip on hover; keep all the information of today, but in little space; the least cognitive load on the instructions; text to speech can be turned off.
 
+**Round 2 decision (2026-12-06): Option B, closed sub-panels** ([../panel-ux-r2.html](../panel-ux-r2.html), hub card `panel-ux-r2`). Older messages go to a **History (n)** sub-panel, and the session drop-down, + New session, Clear, the session line, Memory and the totals go to a **Details** sub-panel with the short status in its header. Both start closed. Each answer keeps one short meta line, and the gear opens Settings directly.
+
 Each image shows the same beginner moment: demo v2 Q8 ([d08.png](../../validation/demo-v2/d08.png)). The guide "Make a point" is at step 2 of 3, the newest answer is open, and the 11-line LLM answer comes before it.
 
 Scale: 1 image px = 1 screen px at 150 % UI scale. The sidebar is 330 px wide (220 px default width × 1.5) and 1060 px high (the sidebar of the demo v2 window, 2432 × 1368). Rows are 30 px (20 px × 1.5).
