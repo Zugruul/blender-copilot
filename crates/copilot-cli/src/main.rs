@@ -10,13 +10,18 @@
 //!   script-driven voice validation. Prints the transcript line.
 //! - `copilot-cli speak [--out <wav>] "<text>"`: speaks the text, or writes
 //!   it to a WAV file. Prints the reply lines.
+//! - `copilot-cli perf [--runs N] [--backends all|claude,codex,api] ...`:
+//!   time to first token of each backend, as a Markdown table.
 #![forbid(unsafe_code)]
+
+mod perf;
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use copilot_core::context::ContextSnapshot;
 use copilot_core::llm::{KeySource, LlmClient};
@@ -24,13 +29,22 @@ use copilot_core::protocol::{dispatch, elapsed_ms, llm_response, Dispatch, Respo
 use copilot_core::session::Session;
 
 const USAGE: &str = "usage: copilot-cli serve --stdio | copilot-cli ask \"<question>\" | \
-copilot-cli transcribe <audio file> | copilot-cli speak [--out <wav>] \"<text>\"";
+copilot-cli transcribe <audio file> | copilot-cli speak [--out <wav>] \"<text>\" | \
+copilot-cli perf [--runs N] [--backends all|claude,codex,api] [--claude-path P] [--codex-path P] \
+[--claude-model M] [--codex-model M] [--out FILE]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["serve", "--stdio"] => serve(),
+        ["perf", rest @ ..] => match perf::parse(rest) {
+            Some(options) => perf::main(&options),
+            None => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         ["ask", question] => ask(question),
         ["transcribe", file] => voice_command(serde_json::json!({
             "type": "transcribe", "id": 1, "file": file,
@@ -58,11 +72,31 @@ fn write_line(out: &Mutex<io::Stdout>, response: &Response) -> io::Result<()> {
     handle.flush()
 }
 
+/// How often the idle close checks the sessions.
+const IDLE_TICK: Duration = Duration::from_secs(30);
+
 fn serve() -> ExitCode {
-    let session = Arc::new(Session::new(KeySource::Env));
     let client = Arc::new(LlmClient::from_env());
+    let session = Arc::new(Session::new(KeySource::Env).with_client(Arc::clone(&client)));
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut workers = Vec::new();
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        // Closes the process of each session idle longer than the setting.
+        let session = Arc::clone(&session);
+        let done = Arc::clone(&done);
+        thread::spawn(move || {
+            let mut waited = Duration::ZERO;
+            while !done.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(500));
+                waited += Duration::from_millis(500);
+                if waited >= IDLE_TICK {
+                    waited = Duration::ZERO;
+                    session.close_idle_by_setting();
+                }
+            }
+        });
+    }
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -75,11 +109,20 @@ fn serve() -> ExitCode {
                 let session = Arc::clone(&session);
                 let out = Arc::clone(&out);
                 workers.push(thread::spawn(move || {
-                    let started = Instant::now();
-                    let result = client.ask(&job.choice, &job.question, &job.context, &job.history);
-                    let response = session.finish_llm(job, result, elapsed_ms(started));
-                    // The addon may be gone; nothing to do then.
-                    let _ = write_line(&out, &response);
+                    session.run_llm(job, &client, &mut |response| {
+                        // The addon may be gone; nothing to do then.
+                        let _ = write_line(&out, &response);
+                    });
+                }));
+                Ok(())
+            }
+            Dispatch::Task(task) => {
+                let session = Arc::clone(&session);
+                let out = Arc::clone(&out);
+                workers.push(thread::spawn(move || {
+                    session.run_task(task, &mut |response| {
+                        let _ = write_line(&out, &response);
+                    });
                 }));
                 Ok(())
             }
@@ -100,6 +143,7 @@ fn serve() -> ExitCode {
     }
     // stdin closed: the addon is gone, so stop recording and speech, then
     // deliver the answers still running and exit.
+    done.store(true, Ordering::SeqCst);
     session.voice().shutdown();
     for worker in workers {
         let _ = worker.join();
@@ -119,7 +163,7 @@ fn ask(question: &str) -> ExitCode {
             let result = LlmClient::from_env().ask(&job.choice, &job.question, &job.context, &[]);
             llm_response(job.id, result, elapsed_ms(started))
         }
-        Dispatch::Voice(_) => return ExitCode::from(2),
+        Dispatch::Voice(_) | Dispatch::Task(_) => return ExitCode::from(2),
     };
     let out = Mutex::new(io::stdout());
     if write_line(&out, &response).is_err() {
@@ -144,7 +188,7 @@ fn voice_command(request: serde_json::Value) -> ExitCode {
     match dispatch(&session, &request.to_string()) {
         Dispatch::Reply(response) => print(response),
         Dispatch::Voice(job) => session.voice().run(job, &mut print),
-        Dispatch::Llm(_) => return ExitCode::from(2),
+        Dispatch::Llm(_) | Dispatch::Task(_) => return ExitCode::from(2),
     }
     if failed {
         ExitCode::FAILURE

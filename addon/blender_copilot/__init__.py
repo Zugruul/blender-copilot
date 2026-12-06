@@ -32,8 +32,17 @@ def register():
         description="Ask how to do something in Blender",
         default="",
     )
+    bpy.types.WindowManager.copilot_session = bpy.props.EnumProperty(
+        name="Session",
+        description="The chat session: one for each backend and model",
+        items=operators.session_items,
+        update=operators.session_changed,
+    )
     operators.register_keymap()
     operators.register_menu()
+    # Pre-warm: start the core (and the session of Settings) soon after load.
+    # persistent: Blender keeps the timer when a file loads (blender file.blend).
+    bpy.app.timers.register(operators.prewarm_tick, first_interval=1.0, persistent=True)
 
 
 def unregister():
@@ -47,3 +56,4 @@ def unregister():
     for cls in reversed(prefs.CLASSES + operators.CLASSES + panel.CLASSES):
         bpy.utils.unregister_class(cls)
     del bpy.types.WindowManager.copilot_question
+    del bpy.types.WindowManager.copilot_session

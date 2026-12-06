@@ -568,9 +568,12 @@ def ux_checks():
         p = _prefs()
         p.provider = "anthropic"
         p.model_anthropic = "claude-sonnet-5-5"
+        # Explicit API access: with Auto, a signed-in Claude Code would answer.
+        p.anthropic_access = "API"
         try:
             answer = _without_keys(lambda: ask("write me a haiku about blender"))
         finally:
+            p.anthropic_access = "AUTO"
             p.provider = "xai"
         expect(answer["role"] == "error", "role {!r}".format(answer["role"]))
         expect("ANTHROPIC_API_KEY" in answer["text"], "text {!r}".format(answer["text"]))
@@ -648,6 +651,120 @@ def ux_checks():
         expect(events and events[0]["reply"].get("code") == "stt_unavailable",
                "events {}".format(events))
         return events[0]["reply"]["text"]
+
+
+def _fake_claude():
+    """A wrapper script that runs tests/fake_cli/fake_claude.py; returns
+    (path, log path)."""
+    import tempfile
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    fake = os.path.join(root, "tests", "fake_cli", "fake_claude.py")
+    folder = tempfile.mkdtemp(prefix="copilot-smoke-claude-")
+    log = os.path.join(folder, "log.jsonl")
+    path = os.path.join(folder, "claude")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\nexec python3 '{}' --log '{}' -- \"$@\"\n".format(fake, log))
+    os.chmod(path, 0o755)
+    return path, log
+
+
+def sessions_checks():
+    """Subscription sessions with a fake Claude Code (plan 2.9, real Blender)."""
+    ops = _ops()
+
+    @check("sessions 1: Settings access pickers exist with Auto")
+    def _():
+        p = _prefs()
+        expect(p.anthropic_access == "AUTO" and p.openai_access == "AUTO",
+               "access {!r} {!r}".format(p.anthropic_access, p.openai_access))
+        calls = []
+        fake = type("OpSelf", (), {"layout": CheckLayout(calls)})()
+        p.provider = "anthropic"
+        try:
+            bpy.types.COPILOT_OT_settings.draw(fake, bpy.context)
+        finally:
+            p.provider = "xai"
+        props = [v for k, v in calls if k == "prop"]
+        for name in ("anthropic_access", "claude_path", "claude_model", "prewarm", "budget",
+                     "listen_file"):
+            expect(name in props, "no {} in {}".format(name, props))
+        expect(not [x for x in props if "key" in x.lower()], "key field in {}".format(props))
+        return "Auto, {} props".format(len(props))
+
+    if sys.platform == "win32":
+        print("sessions 2-5 skipped: the fake CLI wrapper is a shell script")
+        return
+    fake_path, log = _fake_claude()
+
+    def stdin_texts():
+        texts = []
+        if os.path.isfile(log):
+            with open(log, encoding="utf-8") as f:
+                for line in f:
+                    entry = json.loads(line)
+                    if "stdin" in entry:
+                        texts.append(json.dumps(entry["stdin"]))
+        return texts
+
+    @check("sessions 2: the scripted pick opens the Claude Code session")
+    def _():
+        p = _prefs()
+        p.claude_path = fake_path
+        with _override("VIEW_3D"):
+            result = bpy.ops.copilot.use_session(provider="anthropic", access="cli",
+                                                 model="haiku")
+        expect(result == {"FINISHED"}, "use_session returned {}".format(result))
+        pump()
+        pump()  # session_list after the session reply
+        labels = [x.get("label") for x in ops.STATE.sessions]
+        expect(ops.STATE.session is not None, "no session chosen")
+        expect("Claude Code · haiku" in labels, "sessions {}".format(labels))
+        return ", ".join(labels)
+
+    @check("sessions 3: an open question streams deltas, then the answer")
+    def _():
+        ops.STATE.messages.clear()  # The panel keeps 12 messages; count from empty.
+        deltas = []
+        handle = ops._handle
+
+        def spy(event):
+            if event.get("kind") == "reply" and event["reply"].get("type") == "answer_delta":
+                deltas.append(event["reply"]["text"])
+            handle(event)
+
+        ops._handle = spy
+        try:
+            answer = ask("zzq what is a good first modeling project", timeout_s=30)
+        finally:
+            ops._handle = handle
+        expect(answer["role"] == "copilot", "answer {}".format(answer))
+        expect(deltas, "no answer_delta line")
+        expect(answer["text"].startswith("Answer"), "text {!r}".format(answer["text"]))
+        expect("highlight" not in "".join(deltas), "the highlight line streamed")
+        return "{} deltas: {!r}".format(len(deltas), answer["text"][:60])
+
+    @check("sessions 4: a router answer, then a follow-up reaches the CLI with the replay")
+    def _():
+        ops.STATE.messages.clear()
+        ask(ROUTER_QUESTION)
+        answer = ask("and how do I undo that?", timeout_s=30)
+        expect(answer["role"] == "copilot", "answer {}".format(answer))
+        last = stdin_texts()[-1]
+        expect("History:" in last and "extrude" in last.lower(), "stdin {}".format(last[:300]))
+        return last[:120]
+
+    @check("sessions 5: Clear empties the session memory")
+    def _():
+        with _override("VIEW_3D"):
+            expect(bpy.ops.copilot.clear_session() == {"FINISHED"}, "clear failed")
+        pump()
+        pump()
+        chosen = [x for x in ops.STATE.sessions if x.get("session") == ops.STATE.session]
+        expect(chosen and chosen[0].get("turns") == 0, "sessions {}".format(ops.STATE.sessions))
+        _prefs().claude_path = ""
+        _prefs().provider = "xai"
+        return "turns 0"
 
 
 def main():
@@ -795,6 +912,7 @@ def main():
 
     v2_checks(core_path)
     ux_checks()
+    sessions_checks()
 
     @check("disable addon")
     def _():

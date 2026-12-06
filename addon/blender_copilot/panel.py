@@ -44,6 +44,14 @@ LISTEN_BUTTONS = {
 }
 
 
+def _shown_session(state):
+    """The session that asks go to: the chosen one, else the active one."""
+    for item in state.sessions:
+        if item.get("session") == state.session:
+            return item
+    return next((item for item in state.sessions if item.get("active")), None)
+
+
 class VIEW3D_PT_copilot(bpy.types.Panel):
     """A chat: the guide and the answers above, the input row at the bottom."""
 
@@ -57,6 +65,16 @@ class VIEW3D_PT_copilot(bpy.types.Panel):
         wm = context.window_manager
         width = panel_wrap_width(context)
         state = operators.STATE
+
+        row = layout.row(align=True)
+        row.prop(wm, "copilot_session", text="")
+        row.operator("copilot.new_session", text="", icon="ADD")
+        row.operator("copilot.clear_session", text="Clear", icon="TRASH")
+        info = _shown_session(state)
+        if info is not None:
+            p = prefs.addon_prefs(context)
+            pct = getattr(p, "compact_pct", None) if p is not None else None
+            layout.label(text=sm.session_line(info, pct))
 
         if state.guide is not None:
             _draw_guide(layout, state.guide, width)
@@ -72,11 +90,16 @@ class VIEW3D_PT_copilot(bpy.types.Panel):
                 op.tab = entry["show_me_tab"]
 
         client = state.client
-        if client is not None:
-            for request_id in sorted(client.pending(kinds=("ask",))):
+        asks = sorted(client.pending(kinds=("ask",))) if client is not None else []
+        for request_id in asks:
+            if request_id in state.queued:
+                layout.label(text=sm.queue_line(state.queued[request_id]), icon="SORTTIME")
+            elif request_id not in state.streams:
                 elapsed = client.elapsed(request_id) or 0.0
                 layout.label(text="Thinking… {:.1f} s (#{})".format(elapsed, request_id),
                              icon="TIME")
+        if asks:
+            layout.operator("copilot.stop", icon="CANCEL")
         listen_line = operators.LISTEN_LINES.get(state.listen)
         if listen_line:
             layout.label(text=listen_line, icon="REC")

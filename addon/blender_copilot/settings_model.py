@@ -1,8 +1,10 @@
-"""The Settings data without bpy: providers, models, voice options and the
-status lines of the Settings popup.
+"""The Settings data without bpy: providers, models, access, sessions,
+voice options and the status lines of the Settings popup.
 
 API keys never pass through the addon. The core reads them from environment
-variables and reports only whether each one is set.
+variables and reports only whether each one is set. For the subscription
+CLIs the core reports only a version call and the sign-in state; it never
+reads a CLI credential file.
 """
 
 # (id, label, key environment variable), in the core's order.
@@ -29,6 +31,19 @@ STT_MODELS = (
 MAX_SECONDS = 60
 CHECKING = "checking…"
 
+# The subscription CLI of each provider that has one: (kind, label).
+CLIS = {"anthropic": ("claude", "Claude Code"), "openai": ("codex", "Codex")}
+CLAUDE_MODELS = ("haiku", "sonnet", "opus")
+
+# (name, low, high) of the numeric session settings, as the core clamps them.
+SESSION_RANGES = (
+    ("budget", 2000, 32000),
+    ("compact_pct", 50, 95),
+    ("keep_recent", 1, 8),
+    ("idle_close_min", 5, 60),
+    ("max_live", 1, 4),
+)
+
 DEFAULTS = {
     "provider": "xai",
     "model_xai": MODELS["xai"][0],
@@ -43,20 +58,208 @@ DEFAULTS = {
     "speak_answers": False,
     "tts_voice": "",
     "tts_rate": 0,
+    "listen_file": "",
+    "anthropic_access": "AUTO",
+    "openai_access": "AUTO",
+    "claude_path": "",
+    "codex_path": "",
+    "claude_model": "haiku",
+    "codex_model": "",
+    "prewarm": True,
+    "budget": 6000,
+    "compact_pct": 70,
+    "keep_recent": 3,
+    "idle_close_min": 15,
+    "max_live": 3,
 }
 
 LABELS = {p[0]: p[1] for p in PROVIDERS}
 
 
-def llm_field(settings):
-    """The "llm" field of an ask: the chosen provider and its model."""
+def access_items(provider):
+    """The items of a provider's access picker; AUTO first (the default)."""
+    items = [("AUTO", "Auto", "An API key when its variable is set, else the signed-in "
+                              "subscription CLI, else the API key path"),
+             ("API", "API key", "Pay through the API key from the environment variable")]
+    if provider in CLIS:
+        label = CLIS[provider][1]
+        items.append(("CLI", "Subscription ({})".format(label),
+                      "Use the signed-in {} subscription".format(label)))
+    return items
+
+
+def _access(settings, provider):
+    if provider not in CLIS:
+        return "api"
+    value = str(settings.get(provider + "_access") or "AUTO").upper()
+    return value.lower() if value in ("AUTO", "API", "CLI") else "auto"
+
+
+def _provider(settings):
     provider = settings.get("provider")
-    if provider not in MODELS:
-        provider = DEFAULTS["provider"]
+    return provider if provider in MODELS else DEFAULTS["provider"]
+
+
+def _api_model(settings, provider):
     model = settings.get("model_" + provider)
-    if model not in MODELS[provider]:
-        model = MODELS[provider][0]
-    return {"provider": provider, "model": model}
+    return model if model in MODELS[provider] else MODELS[provider][0]
+
+
+def _cli_model(settings, provider):
+    if provider == "anthropic":
+        model = _text(settings, "claude_model")
+        return model if model in CLAUDE_MODELS else "haiku"
+    return _text(settings, "codex_model")
+
+
+def session_target(settings):
+    """(provider, access, model) of the chosen backend; model "" leaves the
+    choice to the core (the Codex model/list rule)."""
+    provider = _provider(settings)
+    access = _access(settings, provider)
+    if access == "cli":
+        return provider, access, _cli_model(settings, provider)
+    return provider, access, _api_model(settings, provider)
+
+
+def llm_field(settings):
+    """The "llm" field of an ask: the chosen provider, its access and model."""
+    provider, access, model = session_target(settings)
+    out = {"provider": provider, "access": access}
+    if model:
+        out["model"] = model
+    return out
+
+
+def session_settings(settings):
+    """The "sessions" field of configure, clamped like the core does."""
+    out = {
+        "anthropic_access": _access(settings, "anthropic"),
+        "openai_access": _access(settings, "openai"),
+        "claude_path": _text(settings, "claude_path"),
+        "codex_path": _text(settings, "codex_path"),
+        "claude_model": _cli_model(settings, "anthropic"),
+        "codex_model": _text(settings, "codex_model"),
+        "prewarm": bool(settings.get("prewarm", True)),
+    }
+    for name, low, high in SESSION_RANGES:
+        try:
+            value = int(settings.get(name, DEFAULTS[name]))
+        except (TypeError, ValueError):
+            value = DEFAULTS[name]
+        out[name] = max(low, min(value, high))
+    return out
+
+
+def cli_lines(status):
+    """(text, ok) per subscription CLI: its status text and version."""
+    known = {}
+    for item in (status or {}).get("cli") or ():
+        if isinstance(item, dict):
+            known[item.get("kind")] = item
+    lines = []
+    for kind, label in CLIS.values():
+        item = known.get(kind)
+        if status is None or item is None:
+            lines.append(("{}: {}".format(label, CHECKING), False))
+            continue
+        text = item.get("text") or "not found"
+        version = item.get("version")
+        ok = bool(item.get("found") and item.get("signed_in") and item.get("on_subscription"))
+        lines.append(("{}: {}{}".format(label, text, ", " + version if version and ok else ""),
+                      ok))
+    return lines
+
+
+def access_line(status, provider):
+    """What a provider's access resolved to, for example "Uses: Auto:
+    Subscription (Claude Code)"; "" when the core did not say."""
+    for item in (status or {}).get("access") or ():
+        if isinstance(item, dict) and item.get("provider") == provider and item.get("label"):
+            return "Uses: " + item["label"]
+    return ""
+
+
+def codex_models(status):
+    """The Codex models of this machine, from the status of a warm session."""
+    for item in (status or {}).get("cli") or ():
+        if isinstance(item, dict) and item.get("kind") == "codex":
+            return list(item.get("models") or [])
+    return []
+
+
+def queue_line(position):
+    """The panel line of an ask that waits in its session queue."""
+    return "Waiting for the answer in front ({})".format(position)
+
+
+def session_line(info, compact_pct=None):
+    """The status line of a session under the drop-down, for example
+    "Busy · 1 waiting · 3 turns · 1,400 / 6,000 tokens · compact at 70 % ·
+    TTFT last 1.05 s"."""
+    parts = [(info.get("state") or "cold").capitalize()]
+    if info.get("queued"):
+        parts.append("{} waiting".format(info["queued"]))
+    parts.append("{} turns".format(info.get("turns", 0)))
+    if info.get("budget"):
+        parts.append("{:,} / {:,} tokens".format(info.get("context_tokens", 0), info["budget"]))
+    pct = info.get("compact_pct", compact_pct)
+    if pct:
+        parts.append("compact at {} %".format(pct))
+    if info.get("ttft_ms_last"):
+        parts.append("TTFT last {:.2f} s".format(info["ttft_ms_last"] / 1000.0))
+    return " · ".join(parts)
+
+
+def session_notes(sessions):
+    """The notes of the sessions (for example a Codex model fallback)."""
+    return [item["note"] for item in sessions or () if item.get("note")]
+
+
+def session_items(sessions):
+    """The session drop-down items: (id, label, description); the state is
+    added when the session is not ready."""
+    items = []
+    for item in sessions or ():
+        state = item.get("state") or ""
+        label = item.get("label") or item.get("session")
+        if state and state not in ("ready", "cold", "busy"):
+            label = "{} ({})".format(label, state)
+        items.append((item["session"], label, item.get("reason") or state))
+    return items or [("NONE", "No session yet", "Ask a question or press +")]
+
+
+def _sentence_end(text, i):
+    """True when text[i] ends a sentence: . ! ? before a space or the end,
+    and not the dot of a number like "1." or "4.5"."""
+    c = text[i]
+    if c not in ".!?":
+        return False
+    after = text[i + 1:i + 2]
+    if after and not after.isspace():
+        return False
+    if c == "." and i > 0 and text[i - 1].isdigit():
+        return False
+    return bool(after)
+
+
+def cut_sentences(text):
+    """(full sentences, rest): cut at . ! ? or a line end, outside numbers.
+    A sentence at the very end of the text counts as full only for ! and ?
+    or when the text ends a line."""
+    done = []
+    start = 0
+    for i, c in enumerate(text):
+        if c == "\n" or _sentence_end(text, i):
+            piece = text[start:i + (0 if c == "\n" else 1)].strip()
+            if piece:
+                done.append(piece)
+            start = i + 1
+    rest = text[start:]
+    if rest.strip() and rest.rstrip()[-1:] in ("!", "?"):
+        done.append(rest.strip())
+        rest = ""
+    return done, rest
 
 
 def _text(settings, name):

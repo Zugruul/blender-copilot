@@ -364,6 +364,9 @@ mod round_trips {
             Dispatch::Voice(job) => s.voice().run(job, &mut |r: Response| {
                 out.push(serde_json::to_value(r).unwrap())
             }),
+            Dispatch::Task(task) => s.run_task(task, &mut |r: Response| {
+                out.push(serde_json::to_value(r).unwrap())
+            }),
         }
         out
     }

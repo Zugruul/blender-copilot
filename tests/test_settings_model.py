@@ -34,10 +34,13 @@ class SettingsModelTest(unittest.TestCase):
 
     def test_llm_field_uses_the_model_of_the_chosen_provider(self):
         s = dict(sm.DEFAULTS, provider="anthropic", model_anthropic="claude-opus-5-5")
-        self.assertEqual(sm.llm_field(s), {"provider": "anthropic", "model": "claude-opus-5-5"})
-        self.assertEqual(sm.llm_field(sm.DEFAULTS), {"provider": "xai", "model": "grok-4.3"})
+        self.assertEqual(sm.llm_field(s), {"provider": "anthropic", "model": "claude-opus-5-5",
+                                           "access": "auto"})
+        self.assertEqual(sm.llm_field(sm.DEFAULTS), {"provider": "xai", "model": "grok-4.3",
+                                                     "access": "api"})
         bad = dict(sm.DEFAULTS, provider="nope", model_xai="gone")
-        self.assertEqual(sm.llm_field(bad), {"provider": "xai", "model": "grok-4.3"})
+        self.assertEqual(sm.llm_field(bad), {"provider": "xai", "model": "grok-4.3",
+                                             "access": "api"})
 
     def test_voice_options_leave_out_empty_values(self):
         self.assertEqual(sm.stt_options(sm.DEFAULTS),

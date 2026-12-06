@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::backend::CliKind;
 use crate::provider::ProviderId;
 
 /// An error of the core. `Display` gives the text the addon shows the user.
@@ -40,6 +41,20 @@ pub enum CoreError {
     TtsUnavailable(String),
     /// Text to speech failed.
     TtsFailed(String),
+    /// A subscription CLI was not found.
+    CliMissing(CliKind),
+    /// A subscription CLI is found but not signed in.
+    CliSignedOut(CliKind),
+    /// A CLI session cannot answer: not locked down, not on the
+    /// subscription, a custom endpoint, or it did not start.
+    SessionDead(String),
+    /// A streaming limit ran out: `first token`, `gap`, `total`, `summary`
+    /// or `status`.
+    TurnTimeout(&'static str),
+    /// A CLI process failed (it stopped, or it answered with an error).
+    Cli(String),
+    /// Four asks already wait for this session.
+    SessionBusy,
 }
 
 impl CoreError {
@@ -60,6 +75,12 @@ impl CoreError {
             CoreError::ListenBusy => "listen_busy",
             CoreError::TtsUnavailable(_) => "tts_unavailable",
             CoreError::TtsFailed(_) => "tts_failed",
+            CoreError::CliMissing(_) => "cli_missing",
+            CoreError::CliSignedOut(_) => "cli_signed_out",
+            CoreError::SessionDead(_) => "session_dead",
+            CoreError::TurnTimeout(_) => "timeout",
+            CoreError::Cli(_) => "cli_error",
+            CoreError::SessionBusy => "session_busy",
         }
     }
 }
@@ -137,6 +158,25 @@ impl fmt::Display for CoreError {
                     "Speech output failed: {detail}. Answers still show as text."
                 )
             }
+            CoreError::CliMissing(kind) => write!(
+                f,
+                "{kind} was not found: set its path in Settings. Shortcut answers still work."
+            ),
+            CoreError::CliSignedOut(kind) => write!(
+                f,
+                "{kind} is not signed in: {}. Shortcut answers still work.",
+                kind.sign_in_help()
+            ),
+            CoreError::SessionDead(reason) => write!(
+                f,
+                "The session cannot answer: {reason}. Fix it, or use API key access in Settings."
+            ),
+            CoreError::TurnTimeout(which) => write!(
+                f,
+                "Timeout ({which} limit): the answer stopped. Shortcut answers still work."
+            ),
+            CoreError::Cli(detail) => write!(f, "{detail}"),
+            CoreError::SessionBusy => write!(f, "Copilot is still answering; wait or press Stop."),
         }
     }
 }

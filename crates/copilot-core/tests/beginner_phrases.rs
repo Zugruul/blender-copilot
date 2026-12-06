@@ -143,6 +143,7 @@ fn beginner_rows_reach_their_intent() {
         let got = match dispatch(&session, &line(1, question, mode)) {
             Dispatch::Llm(_) => "llm".to_string(),
             Dispatch::Voice(_) => "voice".to_string(),
+            Dispatch::Task(_) => "task".to_string(),
             Dispatch::Reply(r) => {
                 let v = serde_json::to_value(r).unwrap();
                 v["intent"].as_str().unwrap_or("none").to_string()

@@ -20,11 +20,14 @@ PROTOCOL_VERSION = 2
 REPLY_TIMEOUT_S = 25.0
 
 # Request types that wait longer than an ask: transcription runs whisper
-# (core limit 60 s) and a speech may last up to 120 s.
-TIMEOUTS_S = {"listen_stop": 75.0, "transcribe": 75.0, "speak": 130.0}
+# (core limit 60 s), a speech may last up to 120 s, and configure or a status
+# with "cli" runs the CLI status calls (up to 10 s each, 4 calls).
+TIMEOUTS_S = {"listen_stop": 75.0, "transcribe": 75.0, "speak": 130.0,
+              "configure": 50.0, "status": 50.0}
 
 # Replies that are not the last one for their request.
-INTERIM_REPLIES = {("speak", "speaking")}
+INTERIM_REPLIES = {("speak", "speaking"), ("ask", "answer_delta"), ("ask", "queued"),
+                   ("configure", "status")}
 
 TEXT_NOT_FOUND = "Rust core not found: set the Core path in the addon preferences."
 TEXT_MISMATCH = "Core version mismatch: rebuild copilot-cli."
@@ -61,6 +64,10 @@ class CoreClient:
         self._ready = []
         self._mismatch = False
         self._atexit = False
+        self._paused = set()  # asks that wait in their session queue: no timeout
+        self.features = []  # from the pong of the running core
+        # Called with this client after each core start (configure, pre-warm).
+        self.on_start = None
 
     # -- process life cycle -------------------------------------------------
 
@@ -98,7 +105,23 @@ class CoreClient:
         if not self._atexit:
             atexit.register(self.stop)
             self._atexit = True
-        return self._write({"type": "ping", "id": 0})
+        self.features = []
+        if not self._write({"type": "ping", "id": 0}):
+            return False
+        if self.on_start is not None:
+            try:
+                self.on_start(self)
+            except Exception as exc:  # A hook error must not stop the ask.
+                print("blender_copilot: core start hook error: {}".format(exc), file=sys.stderr)
+        return True
+
+    def ensure_started(self):
+        """Starts the core when it does not run. False if it cannot start."""
+        return self.is_running() or self._start()
+
+    def has_feature(self, name):
+        """True when the running core listed the feature in its pong."""
+        return name in self.features
 
     def _write(self, obj):
         try:
@@ -113,6 +136,7 @@ class CoreClient:
         proc, self._proc = self._proc, None
         self._pending.clear()
         self._kinds.clear()
+        self._paused.clear()
         if proc is None:
             return
         try:
@@ -149,24 +173,72 @@ class CoreClient:
 
     def _forget(self, request_id):
         self._pending.pop(request_id, None)
+        self._paused.discard(request_id)
         return self._kinds.pop(request_id, "")
 
     def kind(self, request_id):
         """The type of a pending request ("ask", "speak", ...), or ""."""
         return self._kinds.get(request_id, "")
 
-    def ask(self, question, context, llm=None):
-        """Sends a question; llm is {"provider", "model"} from Settings, or
-        None for the core's default. Returns its id; the answer comes from
-        poll()."""
+    def ask(self, question, context, llm=None, session=None):
+        """Sends a question to a session by id, else to the session of llm
+        ({"provider", "model", "access"} from Settings), else to the core's
+        default. Returns its id; answer_delta and queued lines come first
+        (interim), then the answer, from poll()."""
         line = {"v": PROTOCOL_VERSION, "type": "ask", "question": question, "context": context}
-        if llm:
+        if session:
+            line["session"] = session
+        elif llm:
             line["llm"] = dict(llm)
         return self._request(line)
 
-    def status(self, stt=None):
-        """The providers' key state and the voice engines' state."""
-        return self._request({"type": "status", "stt": dict(stt or {})})
+    # -- sessions (core feature "sessions") ---------------------------------
+
+    def configure(self, sessions):
+        """Sends the session settings; the core checks the CLIs, then replies
+        with a status line (interim), then "configured"."""
+        return self._request({"type": "configure", "sessions": dict(sessions)})
+
+    def session_open(self, provider, access, model, warm=False):
+        """Opens (or finds) the session of a backend; the reply is "session"."""
+        line = {"type": "session_open", "backend": {"provider": provider, "access": access},
+                "warm": bool(warm)}
+        if model:
+            line["model"] = model
+        return self._request(line)
+
+    def session_list(self):
+        """The sessions; the reply is "sessions"."""
+        return self._request({"type": "session_list"})
+
+    def session_clear(self, session):
+        """Clear: empties the session's memory and restarts its context."""
+        return self._request({"type": "session_clear", "session": session})
+
+    def session_close(self, session):
+        """Closes a session."""
+        return self._request({"type": "session_close", "session": session})
+
+    def warm(self, session):
+        """Starts the session's process in the background."""
+        return self._request({"type": "warm", "session": session})
+
+    def warm_cancel(self, session):
+        """Ends a warm-up, or a warm process with no turn."""
+        return self._request({"type": "warm_cancel", "session": session})
+
+    def stop_ask(self, ask_id):
+        """Stop for one ask: its answer ends with "stopped"."""
+        return self._request({"type": "stop", "ask": ask_id})
+
+    def cli_check(self, kind):
+        """One "Say OK." turn of a subscription CLI ("claude" or "codex")."""
+        return self._request({"type": "cli_check", "kind": kind})
+
+    def status(self, stt=None, cli=False):
+        """The providers' key state and the voice engines' state; with cli the
+        core checks the subscription CLIs again (a sign-in after start)."""
+        return self._request({"type": "status", "stt": dict(stt or {}), "cli": bool(cli)})
 
     def listen_start(self, stt=None):
         """Starts recording the microphone; the reply is "listening"."""
@@ -201,6 +273,13 @@ class CoreClient:
         its memory and guide. Returns the id of the reset_done reply."""
         self.drop_pending()
         return self._request({"type": "reset"})
+
+    def drop(self, request_ids):
+        """Forgets these pending requests: a late reply to one is not returned."""
+        dropped = set(request_ids)
+        for request_id in dropped:
+            self._forget(request_id)
+        self._ready = [e for e in self._ready if e["id"] not in dropped]
 
     def drop_pending(self):
         """Forgets every pending request: a late reply to one is not returned."""
@@ -253,6 +332,7 @@ class CoreClient:
                 self._pending.clear()
                 self._kinds.clear()
             elif value.get("type") == "pong":
+                self.features = list(value.get("features") or [])
                 if value.get("protocol") != PROTOCOL_VERSION:
                     self._mismatch = True
                     for request_id in sorted(self._pending):
@@ -268,12 +348,21 @@ class CoreClient:
                     events.append(_error(None, value.get("text", "Bad reply from the Rust core.")))
                 elif request_id in self._pending:
                     request = self._kinds.get(request_id, "")
-                    if (request, value.get("type")) not in INTERIM_REPLIES:
+                    reply_type = value.get("type")
+                    if (request, reply_type) not in INTERIM_REPLIES:
                         self._forget(request_id)
+                    elif reply_type == "queued":
+                        self._paused.add(request_id)
+                    else:
+                        # A streamed line: the wait starts again.
+                        self._paused.discard(request_id)
+                        self._pending[request_id] = self._clock()
                     events.append({"kind": "reply", "id": request_id, "request": request,
                                    "reply": value})
         now = self._clock()
         for request_id, sent in sorted(self._pending.items()):
+            if request_id in self._paused:
+                continue
             request = self._kinds.get(request_id, "")
             limit = max(self.reply_timeout, TIMEOUTS_S.get(request, 0.0))
             if now - sent > limit:

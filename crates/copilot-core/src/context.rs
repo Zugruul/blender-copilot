@@ -302,4 +302,50 @@ impl ContextSnapshot {
         prune(&mut value);
         value.to_string()
     }
+
+    /// The scene summary that goes with each CLI question: at most
+    /// [`SCENE_SUMMARY_CHARS`] chars (about 256 tokens). Fields in priority
+    /// order; when the text is too long, fields go from the end of the list.
+    pub fn scene_summary(&self) -> String {
+        const ORDER: &[&str] = &[
+            "mode",
+            "active_object",
+            "selected_count",
+            "edit_counts",
+            "select_mode",
+            "hover",
+            "editor",
+            "properties_tab",
+            "button",
+            "recent_operators",
+            "selection",
+            "areas",
+        ];
+        let value: Value = serde_json::from_str(&self.prompt_json()).unwrap_or(Value::Null);
+        let Value::Object(mut map) = value else {
+            return "{}".to_string();
+        };
+        if let Some(Value::Array(ops)) = map.get_mut("recent_operators") {
+            let extra = ops.len().saturating_sub(5);
+            ops.drain(..extra);
+        }
+        if let Some(Value::Object(selection)) = map.get_mut("selection") {
+            selection.retain(|k, _| k == "modifiers" || k == "materials");
+        }
+        let mut fields: Vec<(String, Value)> = ORDER
+            .iter()
+            .filter_map(|k| map.remove(*k).map(|v| (k.to_string(), v)))
+            .collect();
+        loop {
+            let object: serde_json::Map<String, Value> = fields.iter().cloned().collect();
+            let text = Value::Object(object).to_string();
+            if text.chars().count() <= SCENE_SUMMARY_CHARS || fields.len() <= 1 {
+                return text;
+            }
+            fields.pop();
+        }
+    }
 }
+
+/// The most chars of the scene summary of a CLI question.
+pub const SCENE_SUMMARY_CHARS: usize = 1024;
