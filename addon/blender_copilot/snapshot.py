@@ -225,3 +225,18 @@ def build_snapshot(context, edit_stats=bmesh_edit_stats, screen=None, hover=None
             except Exception as exc:  # A snapshot must never stop a question.
                 print("blender_copilot: no edit-mode counts: {}".format(exc))
     return snap
+
+
+def fingerprint(snap):
+    """The snapshot fields that guide checks read: progress is sent only when
+    they change."""
+    selection = snap.get("selection") or {}
+    counts = snap.get("edit_counts") or {}
+    return (
+        snap.get("mode"),
+        tuple(snap.get("select_mode") or ()),
+        (counts.get("verts"), counts.get("edges"), counts.get("faces")),
+        snap.get("properties_tab"),
+        selection.get("materials"),
+        snap.get("op_seq"),
+    )
