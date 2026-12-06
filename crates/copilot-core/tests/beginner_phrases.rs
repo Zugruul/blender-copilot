@@ -83,6 +83,12 @@ const ROWS: &[(&str, &str, usize, bool, &str)] = &[
     ("box select", E, 0, true, "select_part"),
     ("save the render", O, 0, true, "save_render"),
     ("save file", O, 0, true, "save_file"),
+    // A filler word between the phrase words (review round 1 finding 4).
+    ("save my picture", O, 0, true, "save_render"),
+    ("save my render", O, 0, true, "save_render"),
+    ("render my image", O, 0, true, "render_image"),
+    ("how do I save this image?", O, 0, true, "save_render"),
+    ("save my file", O, 0, true, "save_file"),
     // Negative rows for the demo words.
     ("change the shape of the brush", O, 0, true, "llm"),
     ("look at the front of the camera", O, 0, true, "llm"),
