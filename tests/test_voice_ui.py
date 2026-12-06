@@ -340,6 +340,50 @@ class VoiceUiTest(unittest.TestCase):
             self.ops._handle(self._answer(text="1. Press Tab.\n2. Press 3.", guide=guide))
         self.assertEqual(self.ops.STATE.messages[-1]["guide"], "g7")
 
+    def test_local_steps_move_with_back_and_next_and_reset_for_a_new_answer(self):
+        text = "1. Press Tab.\n2. Press 3.\n3. Click a face."
+        self.ops.STATE.messages = [{"role": "you", "text": "q", "meta": "", "show_me_tab": None},
+                                   {"role": "copilot", "text": text, "meta": "",
+                                    "show_me_tab": None}]
+        step = self.ops.COPILOT_OT_step_move
+        nxt = self.ops.COPILOT_OT_step_next
+        for cls in (step, nxt):
+            self.assertTrue((cls.__doc__ or "").strip())
+            self.assertIn(cls, self.ops.CLASSES)
+        nxt().execute(mock.MagicMock())
+        nxt().execute(mock.MagicMock())
+        nxt().execute(mock.MagicMock())
+        self.assertEqual(self.ops.local_index(), 2)
+        op = step()
+        op.delta = -1
+        op.execute(mock.MagicMock())
+        self.assertEqual(self.ops.local_index(), 1)
+        self.ops.STATE.messages.append({"role": "copilot", "text": "1. a\n2. b", "meta": "",
+                                        "show_me_tab": None})
+        self.assertEqual(self.ops.local_index(), 0)
+        layout = self._draw()
+        self.assertIn("copilot.step_next", layout.kinds("operator"))
+        self.assertIn("copilot.steps_view_cycle", layout.kinds("operator"))
+
+    def test_the_steps_view_cycles_in_the_preferences_with_step_first(self):
+        calls = [c.kwargs for c in self.bpy.props.EnumProperty.call_args_list
+                 if c.kwargs.get("name") == "Steps view"]
+        self.assertTrue(calls, calls)
+        self.assertEqual(calls[0]["default"], "STEP")
+        self.assertEqual([i[0] for i in calls[0]["items"]], ["STEP", "LIST", "BOTH"])
+        self.assertEqual(self.sm.DEFAULTS["steps_view"], "STEP")
+        cls = self.ops.COPILOT_OT_steps_view_cycle
+        self.assertIn(cls, self.ops.CLASSES)
+        p = types.SimpleNamespace(steps_view="STEP")
+        with mock.patch.object(self.prefs, "addon_prefs", return_value=p):
+            self.assertEqual(cls.description(mock.MagicMock(), None),
+                             "Steps: show all steps as a list")
+            cls().execute(mock.MagicMock())
+            self.assertEqual(p.steps_view, "LIST")
+            cls().execute(mock.MagicMock())
+            cls().execute(mock.MagicMock())
+        self.assertEqual(p.steps_view, "STEP")
+
     def test_the_listen_tooltip_says_the_state(self):
         texts = set()
         for listen in ("idle", "starting", "listening", "transcribing"):

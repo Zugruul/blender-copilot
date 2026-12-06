@@ -31,7 +31,7 @@ def _msg(role, text, meta="", tab=None):
 
 def _view(**kw):
     view = {"listen": "idle", "guide": None, "messages": [], "asks": [], "speak": True,
-            "speaking": False}
+            "speaking": False, "steps_view": "STEP", "local_index": 0}
     view.update(kw)
     return view
 
@@ -55,7 +55,7 @@ class AddonBlockTest(unittest.TestCase):
         for tail in ("\n\n```json\n" + FACE_JSON + "\n```", "\n```json\n" + FACE_JSON[:40],
                      "\n" + FACE_JSON, "\n```json"):
             msgs = [_msg("you", "how do I select a face?"), _msg("copilot", FACE_TEXT + tail)]
-            shown = _all_text(pm.rows(_view(messages=msgs), 40))
+            shown = _all_text(pm.rows(_view(messages=msgs, steps_view="LIST"), 40))
             for bad in ("```", "{", '"steps"', "highlight", "**"):
                 self.assertNotIn(bad, shown, tail)
             self.assertIn("orange", shown)
@@ -125,7 +125,7 @@ class StepKindTest(unittest.TestCase):
 class AnswerStepsTest(unittest.TestCase):
     def test_a_numbered_answer_gives_numbered_step_rows(self):
         msgs = [_msg("you", "how do I select a face?"), _msg("copilot", FACE_TEXT)]
-        steps = _steps(pm.rows(_view(messages=msgs), 40))
+        steps = _steps(pm.rows(_view(messages=msgs, steps_view="LIST"), 40))
         self.assertEqual([s["n"] for s in steps], [1, 2, 3, 4])
         self.assertEqual(steps[1]["caps"], [["EVENT_THREEKEY"]])
         self.assertEqual(steps[1]["kind"], "FACESEL")
@@ -134,13 +134,15 @@ class AnswerStepsTest(unittest.TestCase):
 
     def test_a_router_answer_keeps_its_head_line(self):
         text = "Extrude:\n1. Select faces or edges.\n2. Press E.\n3. Click to confirm."
-        rows = pm.rows(_view(messages=[_msg("you", "q"), _msg("copilot", text)]), 40)
+        rows = pm.rows(_view(messages=[_msg("you", "q"), _msg("copilot", text)],
+                             steps_view="LIST"), 40)
         self.assertIn(("text", "Extrude:", "LIGHT"), rows)
         self.assertEqual([s["n"] for s in _steps(rows)], [1, 2, 3])
 
     def test_a_long_step_wraps_under_its_row(self):
         text = "1. " + "Move the mouse slowly across the whole viewport " * 3
-        rows = pm.rows(_view(messages=[_msg("you", "q"), _msg("copilot", text)]), 30)
+        rows = pm.rows(_view(messages=[_msg("you", "q"), _msg("copilot", text)],
+                             steps_view="LIST"), 30)
         i = next(k for k, r in enumerate(rows) if r[0] == "step")
         self.assertEqual(rows[i + 1][0], "text")
         self.assertEqual(rows[i + 1][2], "BLANK1")
@@ -196,18 +198,122 @@ if __name__ == "__main__":
 class GuideAnswerFoldTest(unittest.TestCase):
     TEXT = "1. Hover over the 3D Viewport.\n2. Press Tab to enter Edit Mode.\n3. Press 3."
 
-    def test_the_answer_that_started_the_running_guide_folds_to_one_line(self):
+    def test_the_answer_of_the_running_guide_shows_no_steps_in_the_answer_box(self):
         guide = dict(GUIDE, id="g7")
         entry = dict(_msg("copilot", self.TEXT, meta="LLM haiku · 6.5 s"), guide="g7")
         rows = pm.rows(_view(guide=guide, messages=[_msg("you", "q"), entry]), 40)
         answer = rows[[r[0] for r in rows].index("head"):]
         self.assertFalse([r for r in answer if r[0] == "step"], answer)
-        self.assertIn(("text", pm.IN_GUIDE, "LIGHT"), answer)
         self.assertIn(("meta", "LLM haiku · 6.5 s"), answer)
 
-    def test_after_the_guide_or_for_another_answer_the_steps_show(self):
+    def test_an_answer_of_another_guide_keeps_its_list(self):
         entry = dict(_msg("copilot", self.TEXT), guide="g7")
-        rows = pm.rows(_view(messages=[_msg("you", "q"), entry]), 40)
-        self.assertEqual(len(_steps(rows)), 3)
         rows = pm.rows(_view(guide=dict(GUIDE, id="g8"), messages=[_msg("you", "q"), entry]), 40)
         self.assertEqual(len([s for s in _steps(rows) if s["state"] == "plain"]), 3)
+
+
+def _box(rows):
+    """The steps box rows: from its header to its buttons row."""
+    kinds = [r[0] for r in rows]
+    start = kinds.index("guide")
+    end = kinds.index("buttons", start)
+    return rows[start:end + 1]
+
+
+def _buttons(rows):
+    return next(r[1] for r in rows if r[0] == "buttons")
+
+
+class StepsViewTest(unittest.TestCase):
+    """Feedback 4: every answer with steps has a step view and an all steps
+    view, and a toggle between them."""
+
+    def setUp(self):
+        self.msgs = [_msg("you", "how do I select a face?"), _msg("copilot", FACE_TEXT)]
+
+    def test_a_numbered_answer_without_a_guide_gets_the_step_view(self):
+        rows = pm.rows(_view(messages=self.msgs), 40)
+        box = _box(rows)
+        self.assertEqual(box[0], ("guide", "1/4 how do I select a face?"))
+        steps = [r[1] for r in box if r[0] == "step"]
+        self.assertEqual([(s["n"], s["state"]) for s in steps], [(1, "current")])
+        names = {b["name"]: b for b in _buttons(rows) if b["kind"] != "spacer"}
+        self.assertFalse(names["copilot.step_move"]["enabled"])  # Back on step 1
+        self.assertTrue(names["copilot.step_next"]["enabled"])
+        # The answer box keeps only the head and the meta: no steps twice.
+        answer = rows[[r[0] for r in rows].index("head"):]
+        self.assertFalse([r for r in answer if r[0] == "step"], answer)
+
+    def test_the_local_step_moves_and_done_steps_shrink(self):
+        rows = pm.rows(_view(messages=self.msgs, local_index=2), 40)
+        self.assertEqual(rows[[r[0] for r in rows].index("guide")][1],
+                         "3/4 how do I select a face?")
+        steps = _steps(rows)
+        self.assertEqual([(s["n"], s["state"]) for s in steps],
+                         [(3, "current"), (1, "done"), (2, "done")])
+
+    def test_the_last_local_step_has_no_next(self):
+        rows = pm.rows(_view(messages=self.msgs, local_index=9), 40)
+        names = {b["name"]: b for b in _buttons(rows) if b["kind"] != "spacer"}
+        self.assertFalse(names["copilot.step_next"]["enabled"])
+        self.assertEqual(rows[[r[0] for r in rows].index("guide")][1],
+                         "4/4 how do I select a face?")
+
+    def test_the_all_steps_view_lists_every_step_and_marks_the_current(self):
+        rows = pm.rows(_view(messages=self.msgs, local_index=1, steps_view="LIST"), 40)
+        steps = [r[1] for r in _box(rows) if r[0] == "step"]
+        self.assertEqual([(s["n"], s["state"]) for s in steps],
+                         [(1, "done"), (2, "marked"), (3, "plain"), (4, "plain")])
+        self.assertEqual(steps[1]["caps"], [["EVENT_THREEKEY"]])
+
+    def test_the_all_steps_view_of_a_guide_marks_its_current_step(self):
+        rows = pm.rows(_view(guide=GUIDE, steps_view="LIST"), 40)
+        steps = [r[1] for r in _box(rows) if r[0] == "step"]
+        self.assertEqual([(s["n"], s["state"]) for s in steps],
+                         [(1, "done"), (2, "marked"), (3, "plain")])
+        names = [b.get("name") for b in _buttons(rows)]
+        self.assertIn("copilot.guide_next", names)
+
+    def test_both_shows_the_step_card_then_the_full_list(self):
+        rows = pm.rows(_view(messages=self.msgs, local_index=1, steps_view="BOTH"), 40)
+        steps = [(r[1]["n"], r[1]["state"]) for r in rows if r[0] == "step"]
+        self.assertEqual(steps, [(2, "current"), (1, "done"), (2, "marked"), (3, "plain"),
+                                 (4, "plain")])
+        kinds = [r[0] for r in rows]
+        self.assertLess(kinds.index("buttons"), kinds.index("head"))
+
+    def test_the_cycle_button_sits_in_the_buttons_row(self):
+        for mode, icon in (("STEP", "FORWARD"), ("LIST", "LINENUMBERS_ON"),
+                           ("BOTH", "LONGDISPLAY")):
+            for view in (_view(messages=self.msgs, steps_view=mode),
+                         _view(guide=GUIDE, steps_view=mode)):
+                items = _buttons(pm.rows(view, 40))
+                cycle = items[-1]
+                self.assertEqual((cycle["name"], cycle["icon"]),
+                                 ("copilot.steps_view_cycle", icon))
+                self.assertIn("spacer", [i["kind"] for i in items])
+
+    def test_the_cycle_goes_step_list_both_and_the_tooltip_names_the_next(self):
+        self.assertEqual(pm.next_steps_view("STEP"), "LIST")
+        self.assertEqual(pm.next_steps_view("LIST"), "BOTH")
+        self.assertEqual(pm.next_steps_view("BOTH"), "STEP")
+        self.assertEqual(pm.next_steps_view("bogus"), "LIST")
+        self.assertEqual(pm.steps_view_description("STEP"),
+                         "Steps: show all steps as a list")
+        self.assertEqual(pm.steps_view_description("LIST"),
+                         "Steps: show the step card and the list")
+        self.assertEqual(pm.steps_view_description("BOTH"),
+                         "Steps: show one step at a time")
+
+    def test_an_answer_without_numbered_steps_has_no_steps_box(self):
+        msgs = [_msg("you", "q"), _msg("copilot", "Press E.")]
+        self.assertNotIn("guide", [r[0] for r in pm.rows(_view(messages=msgs), 40)])
+
+    def test_steps_entry_is_the_newest_answer_with_steps(self):
+        self.assertIs(pm.steps_entry(self.msgs), self.msgs[1])
+        self.assertIsNone(pm.steps_entry([_msg("you", "q"), _msg("copilot", "Press E.")]))
+        self.assertEqual(pm.step_count(self.msgs), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

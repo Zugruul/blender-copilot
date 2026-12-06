@@ -25,7 +25,7 @@ def _msg(role, text, meta="", tab=None):
 
 def _view(**kw):
     view = {"listen": "idle", "guide": None, "messages": [], "asks": [], "speak": True,
-            "speaking": False}
+            "speaking": False, "steps_view": "STEP", "local_index": 0}
     view.update(kw)
     return view
 
