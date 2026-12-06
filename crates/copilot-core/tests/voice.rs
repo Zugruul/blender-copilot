@@ -14,7 +14,7 @@ use copilot_core::voice::stt::{
 use copilot_core::voice::tts::{
     espeak_args, parse_espeak_voices, sapi_command, speakable, TtsOptions,
 };
-use copilot_core::voice::{find_tool, model_path, Platform};
+use copilot_core::voice::{create_temp_wav, find_tool, model_path, Platform};
 
 // -- Speech to text: command lines ------------------------------------------------
 
@@ -274,6 +274,42 @@ fn the_runner_passes_stdin_and_env_and_reports_a_failed_exit() {
     .unwrap();
     assert!(!err.success);
     assert_eq!(err.stderr.trim(), "boom");
+}
+
+#[test]
+fn a_temp_wav_is_a_new_file_and_skips_names_that_exist() {
+    // Review round 1 finding 7: never write through a file or link someone
+    // else put at the name.
+    let dir = tempdir("tempwav");
+    let first = create_temp_wav(&dir, "listen", 0x10).unwrap();
+    assert!(first.is_file());
+    let name = first.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("blender-copilot-") && name.ends_with(".wav"),
+        "{name}"
+    );
+    // The same seed again: the first name exists, so the next one is used.
+    let second = create_temp_wav(&dir, "listen", 0x10).unwrap();
+    assert_ne!(first, second);
+    #[cfg(unix)]
+    {
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        let third_name = dir.join(
+            second
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .replace("-11.wav", "-12.wav"),
+        );
+        std::os::unix::fs::symlink(&victim, &third_name).unwrap();
+        let third = create_temp_wav(&dir, "listen", 0x10).unwrap();
+        assert_ne!(third, third_name, "a planted link is never used");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&third).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "only the owner can read the recording");
+    }
 }
 
 // -- Protocol round trips with fake tools (Unix) -----------------------------------
