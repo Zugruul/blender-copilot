@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use copilot_core::context::{ContextSnapshot, Mode};
 use copilot_core::error::CoreError;
 use copilot_core::highlight::Highlight;
+use copilot_core::memory::Turn;
 use copilot_core::llm::{
     parse_reply, split_highlight, HttpReply, KeySource, LlmClient, Transport, XAI_RESPONSES_URL,
 };
@@ -223,4 +224,50 @@ fn debug_output_never_shows_the_key() {
     let shown = format!("{client:?}");
     assert!(!shown.contains("secret-key-123"), "{shown}");
     assert!(shown.contains("redacted"), "{shown}");
+}
+
+#[test]
+fn history_goes_before_the_question_in_order() {
+    let (client, seen) = make_client(ok(OK_BODY), Some("secret-key-123"));
+    let history = vec![
+        Turn {
+            question: "first q".into(),
+            answer: "first a".into(),
+        },
+        Turn {
+            question: "second q".into(),
+            answer: "second a".into(),
+        },
+    ];
+    let mut context = snapshot();
+    context.op_seq = 77;
+    client
+        .ask_with_history("and then?", &context, &history)
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+    let input = body["input"].as_array().unwrap();
+    let roles: Vec<&str> = input.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        ["system", "user", "assistant", "user", "assistant", "user"]
+    );
+    assert_eq!(input[1]["content"], "first q");
+    assert_eq!(input[2]["content"], "first a");
+    assert_eq!(input[3]["content"], "second q");
+    assert_eq!(input[4]["content"], "second a");
+    let last = input[5]["content"].as_str().unwrap();
+    assert!(last.contains("and then?"));
+    assert!(last.contains("Context:"));
+    // The LLM gets the compact snapshot: no op_seq.
+    assert!(!last.contains("op_seq"), "{last}");
+    assert_eq!(body["store"], false);
+    assert!(!seen.body.contains("secret-key-123"));
+}
+
+#[test]
+fn has_key_reads_presence_only() {
+    assert!(KeySource::Fixed(Some("k".into())).has_key());
+    assert!(!KeySource::Fixed(Some("  ".into())).has_key());
+    assert!(!KeySource::Fixed(None).has_key());
 }
