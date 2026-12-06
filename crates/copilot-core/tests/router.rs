@@ -1,6 +1,6 @@
 //! Tests for the System 1 keyword router.
 
-use copilot_core::context::{ActiveObject, ContextSnapshot, Mode};
+use copilot_core::context::{ActiveObject, Button, ContextSnapshot, Mode};
 use copilot_core::highlight::Highlight;
 use copilot_core::router::Router;
 
@@ -79,7 +79,7 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
         ("duplicate", "duplicate it", "make a copy", o.clone()),
         ("join", "join two objects", "combine objects", o.clone()),
         ("separate", "separate this part", "split mesh", e.clone()),
-        ("merge", "merge vertices", "weld these", e),
+        ("merge", "merge vertices", "weld these", e.clone()),
         (
             "shade_smooth",
             "shade smooth",
@@ -105,7 +105,114 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
             "where are modifiers?",
             o.clone(),
         ),
-        ("apply_scale", "apply scale", "apply transforms", o),
+        ("apply_scale", "apply scale", "apply transforms", o.clone()),
+        (
+            "proportional_editing",
+            "turn on proportional editing",
+            "how do I use soft selection",
+            o.clone(),
+        ),
+        (
+            "snapping",
+            "how do I snap to the grid",
+            "turn on snapping",
+            o.clone(),
+        ),
+        (
+            "subdivide",
+            "subdivide this face",
+            "how do I subdivide",
+            e.clone(),
+        ),
+        (
+            "fill_face",
+            "fill the hole",
+            "how do I make a face",
+            e.clone(),
+        ),
+        (
+            "bridge_loops",
+            "bridge edge loops",
+            "how do I bridge two loops",
+            e.clone(),
+        ),
+        (
+            "hide_unhide",
+            "hide this object",
+            "unhide everything",
+            o.clone(),
+        ),
+        (
+            "local_view",
+            "local view",
+            "isolate the selected object",
+            o.clone(),
+        ),
+        (
+            "xray",
+            "toggle x-ray",
+            "how do I see through the mesh",
+            o.clone(),
+        ),
+        (
+            "wireframe",
+            "wireframe view",
+            "show the wireframe",
+            o.clone(),
+        ),
+        (
+            "cursor_to_selected",
+            "cursor to selected",
+            "snap the cursor to the selection",
+            o.clone(),
+        ),
+        ("set_origin", "set origin", "origin to geometry", o.clone()),
+        (
+            "parent",
+            "make it the parent",
+            "how do I parent objects",
+            o.clone(),
+        ),
+        (
+            "camera_view",
+            "camera view",
+            "look through the camera",
+            o.clone(),
+        ),
+        (
+            "render_image",
+            "render an image",
+            "how do I render",
+            o.clone(),
+        ),
+        (
+            "add_material",
+            "add a material",
+            "give it a color",
+            o.clone(),
+        ),
+        ("uv_unwrap", "uv unwrap", "how do I unwrap this", e.clone()),
+        (
+            "select_linked",
+            "select linked",
+            "select connected faces",
+            e.clone(),
+        ),
+        (
+            "loop_select",
+            "select an edge loop",
+            "loop select",
+            e.clone(),
+        ),
+        ("rename", "rename the object", "change the name", o.clone()),
+        (
+            "search_menu",
+            "search for a command",
+            "open the search menu",
+            o.clone(),
+        ),
+        ("make_point", "make it pointy", "sharp tip", o.clone()),
+        ("shade_flat", "flat shading", "low poly look", o),
     ]
 }
 
@@ -224,7 +331,14 @@ fn review_examples_get_the_right_intent_or_the_llm() {
         router.route("merge by distance", &e).unwrap().intent_id,
         "merge"
     );
-    assert!(router.route("how do I select an edge loop", &e).is_none());
+    // v2: the loop_select intent answers what the PoC sent to the LLM.
+    assert_eq!(
+        router
+            .route("how do I select an edge loop", &e)
+            .unwrap()
+            .intent_id,
+        "loop_select"
+    );
     assert_eq!(
         router.route("add an edge loop", &e).unwrap().intent_id,
         "loop_cut"
@@ -310,4 +424,195 @@ fn highlights_follow_the_plan() {
             keys: vec!["Ctrl".to_string(), "B".to_string()]
         }
     );
+}
+
+#[test]
+fn each_new_intent_has_a_negative_case() {
+    let router = Router::new();
+    let e = ctx(Mode::EditMesh);
+    let o = ctx(Mode::Object);
+    let cases: &[(&str, &str, &ContextSnapshot)] = &[
+        ("proportional_editing", "edit mode", &o),
+        ("snapping", "snap the cursor to selected", &o),
+        ("subdivide", "subdivision surface modifier", &o),
+        ("fill_face", "make faces look flat", &o),
+        ("bridge_loops", "add an edge loop", &e),
+        ("hide_unhide", "show the sidebar", &o),
+        ("local_view", "rotate the view", &o),
+        ("xray", "lock the x axis", &o),
+        ("wireframe", "wireframe modifier", &o),
+        ("cursor_to_selected", "move the cursor", &o),
+        ("set_origin", "move the origin", &o),
+        ("parent", "parent the bone", &o),
+        ("camera_view", "move the camera", &o),
+        ("render_image", "rotate the image", &o),
+        ("add_material", "paint it", &o),
+        ("uv_unwrap", "scale the uv", &e),
+        ("select_linked", "select all", &e),
+        ("loop_select", "add a loop cut", &e),
+        ("rename", "change the color", &o),
+        ("search_menu", "find the sidebar", &o),
+        ("make_point", "make it smaller", &o),
+        ("shade_flat", "shade smooth", &o),
+    ];
+    for (id, question, context) in cases {
+        let hit = router.route(question, context);
+        assert!(
+            hit.as_ref().is_none_or(|h| h.intent_id != *id),
+            "{question:?} must not give {id}, got {hit:?}"
+        );
+    }
+}
+
+#[test]
+fn target_words_inside_new_phrases_are_covered() {
+    let router = Router::new();
+    let o = ctx(Mode::Object);
+    let e = ctx(Mode::EditMesh);
+    for (question, id, context) in [
+        ("camera view", "camera_view", &o),
+        ("set origin", "set_origin", &o),
+        ("add material", "add_material", &o),
+        ("uv unwrap", "uv_unwrap", &e),
+    ] {
+        assert_eq!(router.route(question, context).unwrap().intent_id, id);
+    }
+    assert!(router.route("move the camera", &o).is_none());
+}
+
+fn with_button(mode: Mode, operator: Option<&str>, tool: Option<&str>) -> ContextSnapshot {
+    ContextSnapshot {
+        mode,
+        button: Some(Button {
+            operator: operator.map(str::to_string),
+            tool: tool.map(str::to_string),
+            prop: None,
+            label: Some("Some Button".into()),
+        }),
+        ..ContextSnapshot::default()
+    }
+}
+
+#[test]
+fn a_toolbar_tool_routes_to_its_intent_and_outlines_the_toolbar() {
+    let router = Router::new();
+    let context = with_button(
+        Mode::EditMesh,
+        Some("wm.tool_set_by_id"),
+        Some("builtin.extrude_region"),
+    );
+    for question in [
+        "",
+        "what is this?",
+        "what does this do",
+        "about this button",
+    ] {
+        let hit = router
+            .route(question, &context)
+            .unwrap_or_else(|| panic!("no intent for {question:?}"));
+        assert_eq!(hit.intent_id, "extrude");
+        assert!(hit.text.contains("press E"), "{}", hit.text);
+        assert_eq!(
+            hit.highlight,
+            Highlight::Region {
+                area_type: "VIEW_3D".into(),
+                region_type: "TOOLS".into(),
+                keys: vec!["E".into()],
+            }
+        );
+    }
+    for (tool, id) in [
+        ("builtin.extrude_along_normals", "extrude"),
+        ("builtin.inset_faces", "inset"),
+        ("builtin.bevel", "bevel"),
+        ("builtin.loop_cut", "loop_cut"),
+        ("builtin.knife", "knife"),
+        ("builtin.move", "grab"),
+        ("builtin.rotate", "rotate"),
+        ("builtin.scale", "scale"),
+    ] {
+        let context = with_button(Mode::EditMesh, Some("wm.tool_set_by_id"), Some(tool));
+        assert_eq!(router.route("", &context).unwrap().intent_id, id, "{tool}");
+    }
+}
+
+#[test]
+fn an_unmapped_or_missing_tool_goes_to_the_llm() {
+    let router = Router::new();
+    let no_tool = with_button(Mode::EditMesh, Some("wm.tool_set_by_id"), None);
+    assert!(router.route("", &no_tool).is_none());
+    let cursor = with_button(
+        Mode::Object,
+        Some("WM_OT_tool_set_by_id"),
+        Some("builtin.cursor"),
+    );
+    let hit = router.route("what is this", &cursor);
+    assert!(
+        hit.as_ref()
+            .is_none_or(|h| h.intent_id != "cursor_to_selected"),
+        "{hit:?}"
+    );
+    assert!(hit.is_none());
+}
+
+#[test]
+fn a_button_operator_routes_in_both_id_forms() {
+    let router = Router::new();
+    for operator in ["mesh.extrude_region_move", "MESH_OT_extrude_region_move"] {
+        let context = with_button(Mode::EditMesh, Some(operator), None);
+        let hit = router.route("", &context).unwrap();
+        assert_eq!(hit.intent_id, "extrude", "{operator}");
+    }
+    let context = with_button(Mode::Object, Some("object.shade_flat"), None);
+    assert_eq!(router.route("", &context).unwrap().intent_id, "shade_flat");
+    let unknown = with_button(Mode::Object, Some("object.unknown_thing"), None);
+    assert!(router.route("", &unknown).is_none());
+}
+
+#[test]
+fn a_real_question_with_a_button_routes_by_its_words() {
+    let router = Router::new();
+    let context = with_button(Mode::EditMesh, Some("mesh.bevel"), None);
+    let hit = router.route("how do I extrude", &context).unwrap();
+    assert_eq!(hit.intent_id, "extrude");
+}
+
+#[test]
+fn a_guard_rejected_loose_match_blocks_the_router() {
+    let router = Router::new();
+    let e = ctx_with(Mode::EditMesh, "MESH");
+    // The PoC router gives add_modifier and bevel here.
+    for question in [
+        "make the modifier smaller",
+        "make the bevel smaller",
+        "make the view smaller",
+        "make the texture smaller",
+        "make the image smaller",
+    ] {
+        let hit = router.route(question, &e);
+        assert!(hit.is_none(), "{question:?} gave {hit:?}");
+    }
+    // Positive control: a part word in the gap is fine.
+    let hit = router.route("make the top smaller", &e).unwrap();
+    assert_eq!(hit.intent_id, "scale");
+    assert!(hit.text.contains("top"), "{}", hit.text);
+    assert!(hit.text.contains('S'), "{}", hit.text);
+}
+
+#[test]
+fn an_exact_phrase_over_a_blocked_loose_span_wins() {
+    let router = Router::new();
+    // "make ~ flat" (scale) finds make .. flat with the gap "faces look",
+    // which the guard rejects. shade_flat's exact phrase spans the same
+    // tokens, so it wins instead of the block.
+    let hit = router
+        .route("make faces look flat", &ctx_with(Mode::Object, "MESH"))
+        .unwrap();
+    assert_eq!(hit.intent_id, "shade_flat");
+    // The loose phrase itself works with a part word in the gap.
+    let hit = router
+        .route("make the bottom flat", &ctx_with(Mode::EditMesh, "MESH"))
+        .unwrap();
+    assert_eq!(hit.intent_id, "scale");
+    assert!(hit.text.contains("bottom"), "{}", hit.text);
 }
