@@ -296,25 +296,34 @@ pub fn dispatch(session: &Session, line: &str) -> Dispatch {
             session.reset();
             Dispatch::Reply(Response::ResetDone { id })
         }
-        Request::Progress { id, guide, context } => {
+        Request::Progress {
+            id,
+            guide,
+            mut context,
+        } => {
+            context.cap();
             Dispatch::Reply(Response::GuideStep(session.progress(id, &guide, &context)))
         }
         Request::GuideGoto {
             id,
             guide,
             step,
-            context,
-        } => Dispatch::Reply(Response::GuideStep(
-            session.goto(id, &guide, step, &context),
-        )),
+            mut context,
+        } => {
+            context.cap();
+            Dispatch::Reply(Response::GuideStep(
+                session.goto(id, &guide, step, &context),
+            ))
+        }
         Request::GuideCancel { id, guide } => {
             Dispatch::Reply(Response::GuideStep(session.cancel(id, &guide)))
         }
         Request::Ask {
             id,
             question,
-            context,
+            mut context,
         } => {
+            context.cap();
             if question.trim().is_empty() && !context.has_button() {
                 let error = CoreError::BadRequest("type a question first".to_string());
                 return Dispatch::Reply(error_response(Some(id), &error, 0.0));

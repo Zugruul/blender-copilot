@@ -45,7 +45,7 @@ fn write_line(out: &Mutex<io::Stdout>, response: &Response) -> io::Result<()> {
 }
 
 fn serve() -> ExitCode {
-    let session = Session::new(KeySource::Env);
+    let session = Arc::new(Session::new(KeySource::Env));
     let client = Arc::new(LlmClient::from_env());
     let out = Arc::new(Mutex::new(io::stdout()));
     let mut workers = Vec::new();
@@ -58,11 +58,12 @@ fn serve() -> ExitCode {
             Dispatch::Reply(response) => write_line(&out, &response),
             Dispatch::Llm(job) => {
                 let client = Arc::clone(&client);
+                let session = Arc::clone(&session);
                 let out = Arc::clone(&out);
                 workers.push(thread::spawn(move || {
                     let started = Instant::now();
-                    let result = client.ask(&job.question, &job.context);
-                    let response = llm_response(job.id, result, elapsed_ms(started));
+                    let result = client.ask_with_history(&job.question, &job.context, &job.history);
+                    let response = session.finish_llm(job, result, elapsed_ms(started));
                     // The addon may be gone; nothing to do then.
                     let _ = write_line(&out, &response);
                 }));

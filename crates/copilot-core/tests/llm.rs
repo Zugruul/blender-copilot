@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use copilot_core::context::{ContextSnapshot, Mode};
 use copilot_core::error::CoreError;
 use copilot_core::highlight::Highlight;
-use copilot_core::memory::Turn;
 use copilot_core::llm::{
     parse_reply, split_highlight, HttpReply, KeySource, LlmClient, Transport, XAI_RESPONSES_URL,
 };
+use copilot_core::memory::Turn;
 
 #[derive(Default)]
 struct Seen {

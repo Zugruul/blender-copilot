@@ -68,7 +68,10 @@ fn an_llm_job_carries_the_history_oldest_first() {
     let s = with_key();
     reply(dispatch(&s, &ask_line(1, "how do I extrude", "EDIT_MESH")));
     reply(dispatch(&s, &ask_line(2, "how do I bevel", "EDIT_MESH")));
-    let j = job(dispatch(&s, &ask_line(3, "how do I make a donut", "OBJECT")));
+    let j = job(dispatch(
+        &s,
+        &ask_line(3, "how do I make a donut", "OBJECT"),
+    ));
     assert_eq!(j.history.len(), 2);
     assert_eq!(j.history[0].question, "how do I extrude");
     assert_eq!(j.history[1].question, "how do I bevel");
@@ -77,7 +80,10 @@ fn an_llm_job_carries_the_history_oldest_first() {
 #[test]
 fn a_reply_after_reset_is_shown_but_not_stored() {
     let s = with_key();
-    let j = job(dispatch(&s, &ask_line(1, "how do I make a donut", "OBJECT")));
+    let j = job(dispatch(
+        &s,
+        &ask_line(1, "how do I make a donut", "OBJECT"),
+    ));
     reply(dispatch(&s, r#"{"type":"reset","id":2}"#));
     let v = serde_json::to_value(s.finish_llm(j, llm_ok("Make a torus."), 10.0)).unwrap();
     assert_eq!(v["source"], "llm");
@@ -88,7 +94,10 @@ fn a_reply_after_reset_is_shown_but_not_stored() {
 #[test]
 fn errors_are_not_stored() {
     let s = with_key();
-    let j = job(dispatch(&s, &ask_line(1, "how do I make a donut", "OBJECT")));
+    let j = job(dispatch(
+        &s,
+        &ask_line(1, "how do I make a donut", "OBJECT"),
+    ));
     let v = serde_json::to_value(s.finish_llm(j, Err(CoreError::Timeout), 10.0)).unwrap();
     assert_eq!(v["code"], "timeout");
     let j = job(dispatch(&s, &ask_line(2, "how do I make a mug", "OBJECT")));
@@ -111,7 +120,11 @@ fn turns_are_stored_in_question_order_in_both_finish_orders() {
         }
         let next = job(dispatch(&s, &ask_line(3, "question C vase", "OBJECT")));
         let questions: Vec<&str> = next.history.iter().map(|t| t.question.as_str()).collect();
-        assert_eq!(questions, ["question A donut", "question B mug"], "a_first={a_first}");
+        assert_eq!(
+            questions,
+            ["question A donut", "question B mug"],
+            "a_first={a_first}"
+        );
     }
 }
 

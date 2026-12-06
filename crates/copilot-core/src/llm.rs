@@ -14,6 +14,7 @@ use crate::accounting::{cost_usd, TokenCounts};
 use crate::context::ContextSnapshot;
 use crate::error::CoreError;
 use crate::highlight::Highlight;
+use crate::memory::Turn;
 
 /// The xAI Responses API endpoint.
 pub const XAI_RESPONSES_URL: &str = "https://api.x.ai/v1/responses";
@@ -117,6 +118,11 @@ pub enum KeySource {
 }
 
 impl KeySource {
+    /// `true` when a non-empty key is set. The value is not kept.
+    pub fn has_key(&self) -> bool {
+        self.key().is_some()
+    }
+
     fn key(&self) -> Option<String> {
         let key = match self {
             KeySource::Env => std::env::var("XAI_API_KEY").ok(),
@@ -197,8 +203,19 @@ impl LlmClient {
 
     /// Asks the LLM one question with the context snapshot.
     pub fn ask(&self, question: &str, context: &ContextSnapshot) -> Result<LlmAnswer, CoreError> {
+        self.ask_with_history(question, context, &[])
+    }
+
+    /// Asks the LLM one question with the context and the conversation so
+    /// far (oldest turn first).
+    pub fn ask_with_history(
+        &self,
+        question: &str,
+        context: &ContextSnapshot,
+        history: &[Turn],
+    ) -> Result<LlmAnswer, CoreError> {
         let key = self.key_source.key().ok_or(CoreError::MissingApiKey)?;
-        let body = build_request_body(&self.model, question, context)?;
+        let body = build_request_body(&self.model, question, context, history)?;
         let reply = self.transport.post_json(XAI_RESPONSES_URL, &key, &body)?;
         if !(200..300).contains(&reply.status) {
             return Err(CoreError::Http {
@@ -209,22 +226,26 @@ impl LlmClient {
     }
 }
 
-/// Builds the JSON body of a Responses API request.
+/// Builds the JSON body of a Responses API request: the system message,
+/// one user and one assistant message per turn, then the question with the
+/// compact context JSON.
 pub fn build_request_body(
     model: &str,
     question: &str,
     context: &ContextSnapshot,
+    history: &[Turn],
 ) -> Result<String, CoreError> {
-    let context_json =
-        serde_json::to_string(context).map_err(|e| CoreError::BadRequest(e.to_string()))?;
-    let body = json!({
-        "model": model,
-        "store": false,
-        "input": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": format!("Context: {context_json}\nQuestion: {question}")},
-        ],
-    });
+    let mut input = vec![json!({"role": "system", "content": SYSTEM_PROMPT})];
+    for turn in history {
+        input.push(json!({"role": "user", "content": turn.question}));
+        input.push(json!({"role": "assistant", "content": turn.answer}));
+    }
+    let context_json = context.prompt_json();
+    input.push(json!({
+        "role": "user",
+        "content": format!("Context: {context_json}\nQuestion: {question}"),
+    }));
+    let body = json!({"model": model, "store": false, "input": input});
     Ok(body.to_string())
 }
 
