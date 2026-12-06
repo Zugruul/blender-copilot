@@ -9,7 +9,7 @@
 
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use copilot_core::backend::claude_code::ClaudeCodeSession;
 use copilot_core::backend::cli::{cli_status, find_cli, CliEnv, CliStatus};
@@ -117,10 +117,22 @@ struct Measures {
     note: Option<String>,
 }
 
+/// Sends one question; the wall-clock time from the call to the first delta
+/// (a cold call includes the spawn and the handshake), and the result.
+fn timed_send(s: &mut dyn ChatSession, question: &str) -> Result<(f64, TurnResult), CoreError> {
+    let started = Instant::now();
+    let mut first: Option<f64> = None;
+    let result = s.send(&input(question), &mut |_| {
+        first.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
+    })?;
+    let total = started.elapsed().as_secs_f64() * 1000.0;
+    Ok((first.unwrap_or(total), result))
+}
+
 impl Measures {
-    fn add(&mut self, result: &TurnResult) -> f64 {
-        let ttft = result.ttft_ms.unwrap_or(result.total_ms);
-        self.total.push(result.total_ms);
+    fn add(&mut self, timed: (f64, TurnResult)) -> f64 {
+        let (ttft, result) = timed;
+        self.total.push(result.total_ms.max(ttft));
         self.input.push(result.tokens.input as f64);
         ttft
     }
@@ -173,9 +185,9 @@ fn measure_cli(
     let mut m = Measures::default();
     for _ in 0..runs {
         let mut s = new_session(kind, path, model);
-        let r = s.send(&input(QUESTIONS[0]), &mut |_| {})?;
+        let timed = timed_send(s.as_mut(), QUESTIONS[0])?;
         m.model = s.model().to_string();
-        let ttft = m.add(&r);
+        let ttft = m.add(timed);
         m.cold.push(ttft);
         m.note = s.note();
         s.shutdown();
@@ -186,8 +198,8 @@ fn measure_cli(
         s.warm()?;
         // Pre-warm happens long before the first question in the addon.
         thread::sleep(Duration::from_millis(1500));
-        let r = s.send(&input(QUESTIONS[0]), &mut |_| {})?;
-        let ttft = m.add(&r);
+        let timed = timed_send(s.as_mut(), QUESTIONS[0])?;
+        let ttft = m.add(timed);
         m.warm_process.push(ttft);
         if run + 1 == warm_runs {
             for question in QUESTIONS
@@ -196,8 +208,8 @@ fn measure_cli(
                 .skip(1)
                 .take(runs.saturating_sub(1))
             {
-                let r = s.send(&input(question), &mut |_| {})?;
-                let ttft = m.add(&r);
+                let timed = timed_send(s.as_mut(), question)?;
+                let ttft = m.add(timed);
                 m.warm_turn.push(ttft);
             }
         }
