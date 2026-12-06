@@ -15,7 +15,8 @@ Usage: fake_core.py <mode>
   queued       each ask: queued (position 1), 0.6 s with no line, then a
                delta and the answer
 
-Every mode answers the session requests: configure -> configured,
+Every mode answers the session requests: configure -> status, then configured
+(like the core, which checks the CLIs on a worker),
 session_open -> session, session_list -> sessions, session_clear ->
 session_cleared, session_close -> session_closed, warm and warm_cancel ->
 session, stop -> stopping, cli_check -> cli_check.
@@ -69,7 +70,10 @@ VOICE = {
 
 
 SESSIONS = {
-    "configure": lambda r: [{"type": "configured", "id": r["id"], "access": []}],
+    "configure": lambda r: [{"type": "status", "id": r["id"], "providers": [], "cli": [
+        {"kind": "claude", "found": True, "signed_in": True, "on_subscription": True,
+         "text": "signed in (max)"}], "access": []},
+        {"type": "configured", "id": r["id"], "access": []}],
     "session_open": lambda r: [{"type": "session", "id": r["id"], "session": "s1",
                                 "label": "Claude Code · haiku", "state": "warming",
                                 "existing": False}],

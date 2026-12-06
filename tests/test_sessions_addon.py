@@ -188,6 +188,32 @@ class SessionClientTest(unittest.TestCase):
         self.assertEqual(lines[sent[8]]["session"], "s2")
         self.assertNotIn("llm", lines[sent[8]])
 
+    def test_status_sends_cli_only_when_asked(self):
+        client = self.make("stream")
+        plain = client.status()
+        forced = client.status(cli=True)
+        events = wait_for(client, lambda e: {x["id"] for x in e} >= {plain, forced})
+        lines = {e["id"]: e["reply"]["request"] for e in events}
+        self.assertIs(lines[plain]["cli"], False)
+        self.assertIs(lines[forced]["cli"], True)
+
+    def test_configure_gets_a_status_line_then_configured(self):
+        client = self.make("stream")
+        request = client.configure({"anthropic_access": "cli"})
+        events = wait_for(client, lambda e: any(x["reply"].get("type") == "configured"
+                                                for x in e))
+        kinds = [e["reply"]["type"] for e in events if e["id"] == request]
+        self.assertEqual(kinds, ["status", "configured"])
+        self.assertEqual(client.pending(), {})
+        self.assertGreaterEqual(core_client.TIMEOUTS_S.get("configure", 0), 45.0)
+
+    def test_drop_forgets_only_the_given_asks(self):
+        client = self.make("silent")
+        first = client.ask("a", {})
+        second = client.ask("b", {})
+        client.drop([first])
+        self.assertEqual(sorted(client.pending()), [second])
+
 
 # -- panel and operators --------------------------------------------------------
 
@@ -206,6 +232,10 @@ class SessionUiTest(unittest.TestCase):
         s.queued = {}
         s.speech = []
         s.speech_rest = ""
+        s.speech_ask = None
+        s.speech_fed = ""
+        s.muted = set()
+        s.ask_sessions = {}
 
     def _delta(self, request_id, text):
         return self._reply(request_id, "ask", type="answer_delta", id=request_id,
@@ -382,6 +412,189 @@ class SessionUiTest(unittest.TestCase):
         self.client.configure.assert_called_once()
         self.client.session_open.assert_called_once_with("anthropic", "cli", "haiku",
                                                          warm=True)
+
+    # -- review round 1 -------------------------------------------------------
+
+    def test_check_again_and_settings_ask_the_core_to_check_the_clis(self):
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            self.ops.COPILOT_OT_refresh_status().execute(mock.MagicMock())
+            self.assertIs(self.client.status.call_args.kwargs.get("cli"), True)
+            self.client.reset_mock()
+            op = self.ops.COPILOT_OT_settings()
+            context = mock.MagicMock()
+            op.invoke(context, None)
+            self.assertIs(self.client.status.call_args.kwargs.get("cli"), True)
+
+    def test_the_configure_status_line_fills_settings(self):
+        status = {"type": "status", "cli": [{"kind": "claude", "text": "signed in (max)"}]}
+        self.ops._handle(self._reply(4, "configure", **status))
+        self.assertEqual(self.ops.STATE.status, status)
+
+    def test_stop_mutes_a_late_delta(self):
+        self.settings.update(speak_answers=True)
+        self.client.pending.return_value = {11: 0.0}
+        self.ops._handle(self._delta(11, "Press Tab. Then"))
+        self.assertEqual(self.client.speak.call_count, 1)
+        self.ops.COPILOT_OT_stop().execute(mock.MagicMock())
+        self.ops._handle(self._delta(11, " press E. And"))
+        self.ops._handle(self._answer(11, text="Press Tab. Then press E.", source="llm",
+                                      stopped=True))
+        self.assertEqual(self.client.speak.call_count, 1, self.client.speak.call_args_list)
+
+    def test_a_new_question_mutes_the_late_deltas_of_the_first(self):
+        self.settings.update(speak_answers=True)
+        self.client.pending.return_value = {11: 0.0}
+        self.ops._handle(self._delta(11, "Press Tab. Then"))
+        self.client.ask.return_value = 12
+        with mock.patch.object(self.ops, "build_snapshot", return_value={}):
+            self.ops._ask(mock.MagicMock(), self.client, "next", {})
+        self.ops._handle(self._delta(11, " press E. And"))
+        self.assertEqual(self.client.speak.call_count, 1, self.client.speak.call_args_list)
+        self.client.pending.return_value = {12: 0.0}
+        self.ops._handle(self._delta(12, "Other answer. Yes"))
+        self.assertEqual(self.client.speak.call_args.args[0], "Other answer.")
+
+    def test_a_stopped_answer_stops_its_running_speech(self):
+        self.settings.update(speak_answers=True)
+        self.ops._handle(self._delta(11, "Press Tab. Then"))
+        self.client.speak_stop.reset_mock()
+        self.ops._handle(self._answer(11, text="Press Tab. Then", source="llm", stopped=True))
+        self.client.speak_stop.assert_called_once_with()
+
+    def test_a_core_restart_forgets_the_chosen_session(self):
+        self.ops.STATE.session = "s2"
+        self.ops.STATE.sessions = [{"session": "s2", "label": "Codex", "state": "ready"}]
+        self.ops.on_core_start(self.client)
+        self.assertIsNone(self.ops.STATE.session)
+        self.assertEqual(self.ops.STATE.sessions, [])
+
+    def test_the_first_ask_after_a_restart_has_no_stale_session(self):
+        self.ops.STATE.session = "s2"
+
+        def start():
+            self.ops.on_core_start(self.client)
+            return True
+
+        self.client.ensure_started.side_effect = start
+        with mock.patch.object(self.ops, "_client", return_value=self.client), \
+                mock.patch.object(self.ops, "build_snapshot", return_value={}):
+            self.ops._send(mock.MagicMock(), "next")
+        self.assertIsNone(self.client.ask.call_args.kwargs.get("session"))
+
+    def _strict_wm(self):
+        ops = self.ops
+
+        class StrictWM:
+            windows = []
+
+            def __setattr__(self, name, value):
+                if name == "copilot_session":
+                    items = [i[0] for i in ops.session_items(self, None)]
+                    if value not in items:
+                        raise TypeError("enum {!r} not found in {}".format(value, items))
+                object.__setattr__(self, name, value)
+
+        wm = StrictWM()
+        object.__setattr__(wm, "copilot_session", "NONE")
+        self.bpy.context.window_manager = wm
+        return wm
+
+    def test_the_drop_down_follows_the_session_after_plus(self):
+        wm = self._strict_wm()
+        self.ops._handle(self._reply(5, "session_open", type="session", session="s2",
+                                     label="Codex · gpt-6-luna", state="warming",
+                                     existing=False))
+        self.assertEqual(self.ops.STATE.session, "s2")
+        sessions = [{"session": "s1", "label": "Claude Code · haiku", "state": "ready",
+                     "active": False},
+                    {"session": "s2", "label": "Codex · gpt-6-luna", "state": "warming",
+                     "active": True}]
+        self.ops._handle(self._reply(6, "session_list", type="sessions", sessions=sessions))
+        self.assertEqual(wm.copilot_session, "s2")
+
+    def test_a_backend_change_moves_the_drop_down_to_the_active_session(self):
+        wm = self._strict_wm()
+        self.ops.STATE.sessions = [{"session": "s1", "label": "A", "state": "ready",
+                                    "active": True},
+                                   {"session": "s2", "label": "B", "state": "ready",
+                                    "active": False}]
+        object.__setattr__(wm, "copilot_session", "s2")
+        self.ops.STATE.session = "s2"
+        self.client.is_running.return_value = True
+        self.ops.settings_changed(backend=True)
+        self.assertIsNone(self.ops.STATE.session)
+        self.assertEqual(wm.copilot_session, "s1")
+
+    def test_clear_drops_the_asks_of_the_session(self):
+        self.ops.STATE.session = "s2"
+        self.client.ask.return_value = 11
+        with mock.patch.object(self.ops, "build_snapshot", return_value={}):
+            self.ops._ask(mock.MagicMock(), self.client, "q", {})
+        self.ops.COPILOT_OT_clear_session().execute(mock.MagicMock())
+        self.client.drop.assert_called_once_with([11])
+        self.assertNotIn(11, self.ops.STATE.questions)
+
+    def test_the_panel_shows_the_session_status_line(self):
+        self.ops.STATE.session = "s1"
+        self.ops.STATE.sessions = [{"session": "s1", "label": "Claude Code · haiku",
+                                    "state": "busy", "active": True, "queued": 1,
+                                    "turns": 3, "context_tokens": 1400, "budget": 6000,
+                                    "compact_pct": 70, "ttft_ms_last": 1050.0}]
+        self.assertEqual(sm.session_line(self.ops.STATE.sessions[0]),
+                         "Busy · 1 waiting · 3 turns · 1,400 / 6,000 tokens · "
+                         "compact at 70 % · TTFT last 1.05 s")
+        layout = FakeLayout()
+        panel = self.panel.VIEW3D_PT_copilot()
+        panel.layout = layout
+        with mock.patch.object(self.prefs, "addon_prefs",
+                               return_value=types.SimpleNamespace(**self.sm.DEFAULTS)), \
+                mock.patch.object(self.panel, "panel_wrap_width", return_value=40):
+            panel.draw(mock.MagicMock())
+        self.assertIn(sm.session_line(self.ops.STATE.sessions[0]), layout.kinds("label"))
+
+    def test_settings_show_the_codex_model_note(self):
+        sessions = [{"session": "s2", "label": "Codex · gpt-5.6-luna", "state": "ready",
+                     "note": "gpt-6-luna is not available here; using gpt-5.6-luna"}]
+        prefs_obj = types.SimpleNamespace(**dict(self.sm.DEFAULTS, provider="openai"))
+        layout = FakeLayout()
+        self.prefs.draw_settings(layout, prefs_obj, None, None, sessions=sessions)
+        self.assertIn("gpt-6-luna is not available here; using gpt-5.6-luna",
+                      layout.kinds("label"))
+
+    def test_settings_paths_are_made_absolute(self):
+        self.bpy.path.abspath.side_effect = (
+            lambda p: "/blend/" + p[2:] if p.startswith("//") else p)
+        p = types.SimpleNamespace(**dict(self.sm.DEFAULTS, claude_path="//bin/claude",
+                                         codex_path="", listen_file="//q.wav"))
+        # prefs.settings() is patched in these tests; read_settings() is the
+        # part that reads the preferences object.
+        out = self.prefs.read_settings(p)
+        self.assertEqual(out["claude_path"], "/blend/bin/claude")
+        self.assertEqual(out["listen_file"], "/blend/q.wav")
+        self.assertEqual(out["codex_path"], "")
+
+    def test_prewarm_tick_starts_the_core_once(self):
+        self.settings.update(prewarm=True)
+        self.client.ensure_started.return_value = True
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            self.assertIsNone(self.ops.prewarm_tick())
+        self.client.ensure_started.assert_called_once_with()
+        self.client.reset_mock()
+        self.settings.update(prewarm=False)
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            self.assertIsNone(self.ops.prewarm_tick())
+        self.client.ensure_started.assert_not_called()
+
+    def test_the_prewarm_timer_survives_a_file_load(self):
+        import blender_copilot
+        with mock.patch.object(self.bpy.utils, "register_class"), \
+                mock.patch.object(self.ops, "register_keymap"), \
+                mock.patch.object(self.ops, "register_menu"):
+            blender_copilot.register()
+        calls = [c for c in self.bpy.app.timers.register.call_args_list
+                 if c.args and c.args[0] is self.ops.prewarm_tick]
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0].kwargs.get("persistent"), True)
 
 
 if __name__ == "__main__":
