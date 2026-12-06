@@ -88,10 +88,9 @@ fn missing_key_gives_the_plan_message_and_no_call() {
     let err = client.ask("what is a modifier?", &snapshot()).unwrap_err();
     assert_eq!(err, CoreError::MissingApiKey);
     assert_eq!(err.code(), "missing_key");
-    assert_eq!(
-        err.to_string(),
-        "Set XAI_API_KEY to enable open questions. Shortcut answers still work."
-    );
+    assert!(err
+        .to_string()
+        .starts_with("Set XAI_API_KEY to enable open questions. Shortcut answers still work."));
     assert_eq!(seen.lock().unwrap().calls, 0);
 
     let (client, _) = client_with_empty_key();
@@ -270,4 +269,66 @@ fn has_key_reads_presence_only() {
     assert!(KeySource::Fixed(Some("k".into())).has_key());
     assert!(!KeySource::Fixed(Some("  ".into())).has_key());
     assert!(!KeySource::Fixed(None).has_key());
+}
+
+#[test]
+fn region_highlights_parse_with_and_without_keys() {
+    let (text, h) = split_highlight(
+        "Use the toolbar.\n{\"highlight\": {\"kind\": \"region\", \"area_type\": \"VIEW_3D\", \"region_type\": \"TOOLS\", \"keys\": [\"E\"]}}",
+    );
+    assert_eq!(text, "Use the toolbar.");
+    assert_eq!(
+        h,
+        Highlight::Region {
+            area_type: "VIEW_3D".into(),
+            region_type: "TOOLS".into(),
+            keys: vec!["E".into()],
+        }
+    );
+    let (_, h) = split_highlight(
+        "x\n{\"highlight\": {\"kind\": \"region\", \"area_type\": \"VIEW_3D\", \"region_type\": \"HEADER\"}}",
+    );
+    assert_eq!(
+        h,
+        Highlight::Region {
+            area_type: "VIEW_3D".into(),
+            region_type: "HEADER".into(),
+            keys: vec![],
+        }
+    );
+    let (_, h) = split_highlight("x\n{\"highlight\": {\"kind\": \"hover_area\"}}");
+    assert_eq!(h, Highlight::HoverArea);
+}
+
+#[test]
+fn a_bad_region_type_or_an_unknown_kind_gives_none() {
+    let (text, h) = split_highlight(
+        "Look here.\n{\"highlight\": {\"kind\": \"region\", \"area_type\": \"VIEW_3D\", \"region_type\": \"BOGUS\"}}",
+    );
+    assert_eq!(text, "Look here.");
+    assert_eq!(h, Highlight::None);
+    let (text, h) = split_highlight("Look here.\n{\"highlight\": {\"kind\": \"sparkle\"}}");
+    assert_eq!(text, "Look here.");
+    assert_eq!(h, Highlight::None);
+}
+
+#[test]
+fn the_missing_key_text_tells_windows_users_how_to_set_it() {
+    let text = CoreError::MissingApiKey.to_string();
+    assert!(
+        text.starts_with("Set XAI_API_KEY to enable open questions. Shortcut answers still work."),
+        "{text}"
+    );
+    assert!(
+        text.contains("On Windows: setx XAI_API_KEY \"<key>\", then restart Blender."),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_system_prompt_names_the_new_highlight_kinds_and_steps() {
+    let body = copilot_core::llm::build_request_body("m", "q", &snapshot(), &[]).unwrap();
+    for needle in ["\\\"kind\\\":\\\"region\\\"", "hover_area", "\\\"steps\\\""] {
+        assert!(body.contains(needle), "missing {needle}");
+    }
 }
