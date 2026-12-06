@@ -69,9 +69,10 @@ class PlanHighlightTest(unittest.TestCase):
 
 
 class FormatTest(unittest.TestCase):
-    def test_router_usage(self):
+    def test_router_usage_has_no_cost(self):
+        # A router answer never costs money: no dollar value (R5, V7).
         reply = {"source": "router", "usage": {"latency_ms": 0.42, "cost_usd": 0.0}}
-        self.assertEqual(format_usage(reply), "router · 0.4 ms · $0")
+        self.assertEqual(format_usage(reply), "router · 0.4 ms")
 
     def test_llm_usage(self):
         reply = {"source": "llm", "usage": {
