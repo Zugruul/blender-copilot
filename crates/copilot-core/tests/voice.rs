@@ -449,4 +449,46 @@ mod round_trips {
         assert_eq!(v["code"], "stt_failed");
         assert!(v["text"].as_str().unwrap().contains("not listening"), "{v}");
     }
+
+    #[test]
+    fn two_speeches_that_start_together_leave_only_one_voice() {
+        // Review round 1 finding 6: the second store must kill the first child.
+        for round in 0..5 {
+            let dir = tempdir(&format!("race{round}"));
+            let marker = dir.join("spoken.txt");
+            // The fake engine "speaks" for 0.6 s, then writes one line.
+            script(
+                &dir,
+                "espeak-ng",
+                &format!(
+                    "cat > /dev/null; sleep 0.6; echo x >> '{}'",
+                    marker.display()
+                ),
+            );
+            let s = std::sync::Arc::new(session(&dir, &dir));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let threads: Vec<_> = (1..=2u64)
+                .map(|id| {
+                    let s = std::sync::Arc::clone(&s);
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        let line = serde_json::json!({"type": "speak", "id": id,
+                                                      "text": "Press E."})
+                        .to_string();
+                        let Dispatch::Voice(job) = dispatch(&s, &line) else {
+                            panic!("not a voice job");
+                        };
+                        barrier.wait();
+                        s.voice().run(job, &mut |_r: Response| {});
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            let lines = std::fs::read_to_string(&marker).unwrap_or_default();
+            assert!(lines.lines().count() <= 1, "round {round}: {lines:?}");
+        }
+    }
 }
