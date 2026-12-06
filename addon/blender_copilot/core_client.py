@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 REPLY_TIMEOUT_S = 25.0
 
 TEXT_NOT_FOUND = "Rust core not found: set the Core path in the addon preferences."
@@ -118,12 +118,53 @@ class CoreClient:
 
     # -- requests -----------------------------------------------------------
 
-    def ask(self, question, context):
-        """Sends a question. Returns its id; the answer comes from poll()."""
+    def _request(self, obj):
+        """Sends one request with a new id. Returns the id; the reply comes
+        from poll(), as a reply event or an error event."""
         request_id = next(self._ids)
         if not self.is_running() and not self._start():
             self._fail(request_id, TEXT_NOT_FOUND)
             return request_id
+        if self._mismatch:
+            self._fail(request_id, TEXT_MISMATCH)
+            return request_id
+        self._pending[request_id] = self._clock()
+        line = dict(obj)
+        line["id"] = request_id
+        if not self._write(line):
+            self._pending.pop(request_id, None)
+            self._fail(request_id, text_stopped(self._exit_code()))
+        return request_id
+
+    def ask(self, question, context):
+        """Sends a question. Returns its id; the answer comes from poll()."""
+        return self._request({"v": PROTOCOL_VERSION, "type": "ask",
+                              "question": question, "context": context})
+
+    def reset(self):
+        """New chat: forgets the pending requests, then asks the core to clear
+        its memory and guide. Returns the id of the reset_done reply."""
+        self.drop_pending()
+        return self._request({"type": "reset"})
+
+    def drop_pending(self):
+        """Forgets every pending request: a late reply to one is not returned."""
+        dropped = set(self._pending)
+        self._pending.clear()
+        self._ready = [e for e in self._ready if e["id"] not in dropped]
+
+    def progress(self, guide, context):
+        """Sends a fresh snapshot for the active guide."""
+        return self._request({"type": "progress", "guide": guide, "context": context})
+
+    def goto_step(self, guide, step, context):
+        """Back or Next: goes to step (counted from 1) of the guide."""
+        return self._request({"type": "guide_goto", "guide": guide, "step": step,
+                              "context": context})
+
+    def cancel_guide(self, guide):
+        """Stops the guide."""
+        return self._request({"type": "guide_cancel", "guide": guide})
         if self._mismatch:
             self._fail(request_id, TEXT_MISMATCH)
             return request_id
