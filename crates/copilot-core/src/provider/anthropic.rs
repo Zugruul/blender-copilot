@@ -14,16 +14,26 @@
 //! does not hold cache reads, so the cache read and write counts are added to
 //! the input count.
 //!
+//! Streaming (`"stream": true`): `message_start` holds the input usage,
+//! `content_block_delta` with a `text_delta` holds a text piece (thinking
+//! deltas are skipped), `message_delta` holds the stop reason and the output
+//! usage, `message_stop` ends the reply, and an `error` event ends it with
+//! an error.
+//!
 //! Source of the request shape: the `claude-api` skill (cURL reference,
 //! models table cached 2026-11-03), read on 2026-12-06.
 
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{check_status, ChatReply, ChatRequest, LlmProvider, ProviderId};
+use super::{
+    check_status, error_text, run_sse, ChatReply, ChatRequest, Flow, LlmProvider, ProviderId,
+    StreamReply,
+};
 use crate::accounting::TokenCounts;
 use crate::error::CoreError;
 use crate::llm::{KeySource, Transport};
@@ -72,6 +82,94 @@ impl LlmProvider for AnthropicClient {
     }
 
     fn complete(&self, request: &ChatRequest) -> Result<ChatReply, CoreError> {
+        let (headers, fallback) = self.headers(request)?;
+        let reply = self
+            .transport
+            .post_json(URL, &headers, &request_body(request, fallback))?;
+        check_status(ProviderId::Anthropic, reply.status)?;
+        parse_body(&reply.body)
+    }
+
+    fn stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut dyn FnMut(&str),
+        stop: &AtomicBool,
+    ) -> Result<StreamReply, CoreError> {
+        let (headers, fallback) = self.headers(request)?;
+        let mut body: Value = serde_json::from_str(&request_body(request, fallback))
+            .map_err(|e| CoreError::BadReply(e.to_string()))?;
+        body["stream"] = json!(true);
+        let mut text = String::new();
+        let mut usage = UsageJson::default();
+        let stopped = run_sse(
+            self.transport.as_ref(),
+            ProviderId::Anthropic,
+            URL,
+            &headers,
+            &body.to_string(),
+            stop,
+            &mut |event| {
+                let Ok(value) = serde_json::from_str::<Value>(&event.data) else {
+                    return Ok(Flow::More);
+                };
+                match value["type"].as_str().unwrap_or(event.event.as_str()) {
+                    "message_start" => {
+                        if let Ok(u) =
+                            serde_json::from_value::<UsageJson>(value["message"]["usage"].clone())
+                        {
+                            usage = u;
+                        }
+                    }
+                    "content_block_delta" if value["delta"]["type"] == "text_delta" => {
+                        if let Some(piece) = value["delta"]["text"].as_str() {
+                            text.push_str(piece);
+                            on_delta(piece);
+                        }
+                    }
+                    "message_delta" => {
+                        if value["delta"]["stop_reason"] == "refusal" {
+                            return Err(CoreError::BadReply(
+                                "the model declined this question".to_string(),
+                            ));
+                        }
+                        if let Some(out) = value["usage"]["output_tokens"].as_u64() {
+                            usage.output_tokens = out;
+                        }
+                    }
+                    "message_stop" => return Ok(Flow::Done),
+                    "error" => {
+                        let error = &value["error"];
+                        return Err(CoreError::BadReply(error_text(
+                            error["type"].as_str().unwrap_or("error"),
+                            error["message"].as_str().unwrap_or(""),
+                        )));
+                    }
+                    _ => {}
+                }
+                Ok(Flow::More)
+            },
+        )?;
+        if !stopped && text.trim().is_empty() {
+            return Err(CoreError::BadReply("the reply has no text".to_string()));
+        }
+        Ok(StreamReply {
+            reply: ChatReply {
+                text,
+                tokens: tokens(&usage),
+            },
+            stopped,
+        })
+    }
+}
+
+/// The request headers: (name, value).
+type Headers = Vec<(&'static str, String)>;
+
+impl AnthropicClient {
+    /// The key, version and fallback headers; whether the model asks for
+    /// the server-side fallback.
+    fn headers(&self, request: &ChatRequest) -> Result<(Headers, bool), CoreError> {
         let id = ProviderId::Anthropic;
         let key = self.keys.key(id).ok_or(CoreError::MissingApiKey(id))?;
         let mut headers = vec![
@@ -82,11 +180,18 @@ impl LlmProvider for AnthropicClient {
         if fallback {
             headers.push(("anthropic-beta", FALLBACK_BETA.to_string()));
         }
-        let reply = self
-            .transport
-            .post_json(URL, &headers, &request_body(request, fallback))?;
-        check_status(id, reply.status)?;
-        parse_body(&reply.body)
+        Ok((headers, fallback))
+    }
+}
+
+fn tokens(usage: &UsageJson) -> TokenCounts {
+    TokenCounts {
+        input: usage.input_tokens
+            + usage.cache_read_input_tokens
+            + usage.cache_creation_input_tokens,
+        cached_input: usage.cache_read_input_tokens,
+        output: usage.output_tokens,
+        reasoning: 0,
     }
 }
 
@@ -147,13 +252,8 @@ pub fn parse_body(body: &str) -> Result<ChatReply, CoreError> {
         .transpose()
         .map_err(|e| CoreError::BadReply(e.to_string()))?
         .unwrap_or_default();
-    let tokens = TokenCounts {
-        input: usage.input_tokens
-            + usage.cache_read_input_tokens
-            + usage.cache_creation_input_tokens,
-        cached_input: usage.cache_read_input_tokens,
-        output: usage.output_tokens,
-        reasoning: 0,
-    };
-    Ok(ChatReply { text, tokens })
+    Ok(ChatReply {
+        text,
+        tokens: tokens(&usage),
+    })
 }

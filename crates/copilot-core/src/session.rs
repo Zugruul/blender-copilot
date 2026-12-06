@@ -39,7 +39,9 @@ use crate::backend::{
 use crate::context::ContextSnapshot;
 use crate::error::CoreError;
 use crate::guide::{from_llm, recipe, ActiveGuide, Guide};
-use crate::llm::{cli_system_prompt, split_reply, KeySource, LlmAnswer, LlmChoice, LlmClient};
+use crate::llm::{
+    cli_system_prompt, split_reply, KeySource, LlmAnswer, LlmChoice, LlmClient, StreamAnswer,
+};
 use crate::memory::{estimate_tokens, Conversation, Turn};
 use crate::protocol::{
     elapsed_ms, error_response, llm_response, provider_status, router_response, BackendField,
@@ -834,6 +836,8 @@ pub struct Session {
     voice: Voice,
     cli_env: CliEnv,
     client: Option<Arc<LlmClient>>,
+    /// The Stop flag of each API ask that streams.
+    api_stops: Mutex<HashMap<u64, Arc<AtomicBool>>>,
 }
 
 impl fmt::Debug for Session {
@@ -872,6 +876,7 @@ impl Session {
             voice: Voice::new(voice),
             cli_env: CliEnv::from_env(),
             client: None,
+            api_stops: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1311,8 +1316,41 @@ impl Session {
         }
         let started = Instant::now();
         let chat = job.chat.clone();
-        let result = client.ask(&job.choice, &job.question, &job.context, &job.history);
-        emit(self.finish_llm(job, result, elapsed_ms(started)));
+        let stop = Arc::new(AtomicBool::new(false));
+        lock(&self.api_stops).insert(job.id, Arc::clone(&stop));
+        // The provider's streaming mode: the text shows (and is spoken) as it
+        // comes; the highlight line is held back as for a CLI answer.
+        let mut filter = DeltaFilter::default();
+        let id = job.id;
+        let result = client.ask_stream(
+            &job.choice,
+            &job.question,
+            &job.context,
+            &job.history,
+            &mut |piece| {
+                let shown = filter.push(piece);
+                if !shown.is_empty() {
+                    emit(Response::AnswerDelta {
+                        id,
+                        session: chat.clone(),
+                        text: shown,
+                    });
+                }
+            },
+            &stop,
+        );
+        lock(&self.api_stops).remove(&job.id);
+        if result.is_ok() {
+            let tail = filter.finish();
+            if !tail.is_empty() {
+                emit(Response::AnswerDelta {
+                    id,
+                    session: chat.clone(),
+                    text: tail,
+                });
+            }
+        }
+        emit(self.finish_api(job, result, elapsed_ms(started)));
         self.compact_if_due(&chat);
     }
 
@@ -1505,6 +1543,38 @@ impl Session {
         )
     }
 
+    /// The answer line of a streamed API job (see [`Session::finish_llm`]).
+    fn finish_api(
+        &self,
+        job: LlmJob,
+        result: Result<StreamAnswer, CoreError>,
+        latency_ms: f64,
+    ) -> Response {
+        let (stopped, ttft_ms) = match &result {
+            Ok(s) => (s.stopped, s.ttft_ms),
+            Err(_) => (false, None),
+        };
+        let result = result.map(|s| s.answer);
+        let cost = result
+            .as_ref()
+            .ok()
+            .and_then(|a| a.cost_usd)
+            .map(Cost::Billed);
+        self.finish_common(
+            &job,
+            result,
+            latency_ms,
+            Extra {
+                stopped,
+                ttft_ms: ttft_ms.or(Some(latency_ms)),
+                access: "api",
+                cost,
+                context_tokens: 0,
+                question_tokens: 0,
+            },
+        )
+    }
+
     fn finish_common(
         &self,
         job: &LlmJob,
@@ -1651,6 +1721,10 @@ impl Session {
     /// Stop for an ask: interrupts its running turn or removes it from its
     /// queue. `false` when no CLI session has it.
     pub fn stop(&self, ask: u64) -> bool {
+        if let Some(flag) = lock(&self.api_stops).get(&ask) {
+            flag.store(true, Ordering::SeqCst);
+            return true;
+        }
         let slots: Vec<Arc<Slot>> = self
             .lock()
             .chats

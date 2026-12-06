@@ -90,12 +90,46 @@ pub trait Transport: Send + Sync {
         headers: &[(&'static str, String)],
         body: &str,
     ) -> Result<HttpReply, CoreError>;
+
+    /// Posts like [`Transport::post_json`], but gives a success body to
+    /// `on_line` one line at a time as it comes (a streaming reply). When
+    /// `on_line` returns `false`, the connection is closed. A non-success
+    /// reply comes back whole, with no lines.
+    ///
+    /// The default posts with `post_json` and gives the body's lines.
+    fn post_stream(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &str,
+        on_line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<HttpReply, CoreError> {
+        let reply = self.post_json(url, headers, body)?;
+        if (200..300).contains(&reply.status) {
+            for line in reply.body.lines() {
+                if !on_line(line) {
+                    break;
+                }
+            }
+            return Ok(HttpReply {
+                status: reply.status,
+                body: String::new(),
+            });
+        }
+        Ok(reply)
+    }
 }
 
-/// The real HTTPS transport (ureq with rustls), with a [`TIMEOUT`].
+/// The real HTTPS transport (ureq with rustls), with a [`TIMEOUT`]. A
+/// streaming reply has its own limits: [`TIMEOUT`] to the reply head and
+/// between two reads, and [`STREAM_TOTAL`] for the whole body.
 pub struct HttpTransport {
     agent: ureq::Agent,
+    stream_agent: ureq::Agent,
 }
+
+/// The longest streamed reply body.
+pub const STREAM_TOTAL: Duration = Duration::from_secs(120);
 
 impl HttpTransport {
     /// Creates the transport.
@@ -105,7 +139,18 @@ impl HttpTransport {
             .http_status_as_error(false)
             .build()
             .into();
-        HttpTransport { agent }
+        let stream_agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(TIMEOUT))
+            .timeout_recv_response(Some(TIMEOUT))
+            .timeout_per_read(Some(TIMEOUT))
+            .timeout_recv_body(Some(STREAM_TOTAL))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        HttpTransport {
+            agent,
+            stream_agent,
+        }
     }
 }
 
@@ -142,6 +187,58 @@ impl Transport for HttpTransport {
             .read_to_string()
             .map_err(map_ureq_error)?;
         Ok(HttpReply { status, body: text })
+    }
+
+    fn post_stream(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &str,
+        on_line: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<HttpReply, CoreError> {
+        use std::io::BufRead;
+        let mut request = self
+            .stream_agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream");
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        let response = request.send(body).map_err(map_ureq_error)?;
+        let status = response.status().as_u16();
+        let mut body = response.into_body();
+        if !(200..300).contains(&status) {
+            let text = body.read_to_string().map_err(map_ureq_error)?;
+            return Ok(HttpReply { status, body: text });
+        }
+        let reader = std::io::BufReader::new(body.into_reader());
+        for line in reader.lines() {
+            let line = line.map_err(map_io_error)?;
+            if !on_line(&line) {
+                // Dropping the reader closes the connection.
+                break;
+            }
+        }
+        Ok(HttpReply {
+            status,
+            body: String::new(),
+        })
+    }
+}
+
+fn map_io_error(error: std::io::Error) -> CoreError {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        return CoreError::Timeout;
+    }
+    // ureq wraps its own errors (a timeout among them) in io::Error.
+    match error
+        .into_inner()
+        .map(|inner| inner.downcast::<ureq::Error>())
+    {
+        Some(Ok(inner)) => map_ureq_error(*inner),
+        Some(Err(other)) => CoreError::Network(other.to_string()),
+        None => CoreError::Network("the stream broke".to_string()),
     }
 }
 
@@ -330,7 +427,64 @@ impl LlmClient {
     }
 }
 
+/// A streamed answer: the answer, whether Stop ended it, and the time from
+/// the call to the first text piece.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamAnswer {
+    /// The answer (the text so far when stopped).
+    pub answer: LlmAnswer,
+    /// `true` when Stop closed the stream.
+    pub stopped: bool,
+    /// Milliseconds from the call to the first text piece.
+    pub ttft_ms: Option<f64>,
+}
+
 impl LlmClient {
+    /// Like [`LlmClient::ask`], in the provider's streaming mode: each raw
+    /// text piece goes to `on_delta` (the highlight line too; the caller
+    /// filters it). Stop closes the stream.
+    pub fn ask_stream(
+        &self,
+        choice: &LlmChoice,
+        question: &str,
+        context: &ContextSnapshot,
+        history: &[Turn],
+        on_delta: &mut dyn FnMut(&str),
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<StreamAnswer, CoreError> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.id() == choice.provider)
+            .ok_or_else(|| CoreError::BadRequest("no client for this provider".to_string()))?;
+        let started = std::time::Instant::now();
+        let mut ttft_ms = None;
+        let streamed = provider.stream(
+            &chat_request(&choice.model, question, context, history),
+            &mut |piece: &str| {
+                if ttft_ms.is_none() && !piece.is_empty() {
+                    ttft_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                }
+                on_delta(piece);
+            },
+            stop,
+        )?;
+        let (text, highlight, steps) = split_reply(&streamed.reply.text);
+        Ok(StreamAnswer {
+            answer: LlmAnswer {
+                cost_usd: cost_usd(choice.provider, &choice.model, &streamed.reply.tokens),
+                text,
+                highlight,
+                provider: choice.provider,
+                model: choice.model.clone(),
+                tokens: streamed.reply.tokens,
+                steps,
+            },
+            stopped: streamed.stopped,
+            ttft_ms,
+        })
+    }
+
     /// One request with its own system prompt and one user text (for a
     /// compaction summary); the reply text.
     pub fn complete_text(

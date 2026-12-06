@@ -8,8 +8,10 @@
 
 pub mod anthropic;
 pub mod responses;
+pub mod sse;
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
@@ -157,6 +159,115 @@ pub trait LlmProvider: Send + Sync + fmt::Debug {
     /// [`CoreError::Http`], [`CoreError::Timeout`], [`CoreError::Network`]
     /// and [`CoreError::BadReply`].
     fn complete(&self, request: &ChatRequest) -> Result<ChatReply, CoreError>;
+
+    /// Sends one request in the provider's streaming mode: each text piece
+    /// goes to `on_delta` as it comes; the usage comes at the end. When
+    /// `stop` turns `true`, the stream is closed and the reply holds the
+    /// text so far, with `stopped` set.
+    ///
+    /// The default sends [`LlmProvider::complete`] and gives the whole text
+    /// as one piece.
+    fn stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &mut dyn FnMut(&str),
+        stop: &AtomicBool,
+    ) -> Result<StreamReply, CoreError> {
+        let reply = self.complete(request)?;
+        if !stop.load(Ordering::SeqCst) {
+            on_delta(&reply.text);
+        }
+        Ok(StreamReply {
+            reply,
+            stopped: false,
+        })
+    }
+}
+
+/// The reply of a streamed request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamReply {
+    /// The text (all pieces) and the token counts (zero when stopped before
+    /// the usage came).
+    pub reply: ChatReply,
+    /// `true` when Stop closed the stream.
+    pub stopped: bool,
+}
+
+/// Runs a streaming request: posts `body`, parses the SSE lines and gives
+/// each event to `handle`, which returns [`Flow`]. Stop is checked at each
+/// line. Returns `true` when Stop closed the stream.
+pub(crate) fn run_sse(
+    transport: &dyn crate::llm::Transport,
+    provider: ProviderId,
+    url: &str,
+    headers: &[(&'static str, String)],
+    body: &str,
+    stop: &AtomicBool,
+    handle: &mut dyn FnMut(&sse::SseEvent) -> Result<Flow, CoreError>,
+) -> Result<bool, CoreError> {
+    let mut parser = sse::SseParser::default();
+    let mut failure: Option<CoreError> = None;
+    let mut stopped = false;
+    let mut done = false;
+    let reply = transport.post_stream(url, headers, body, &mut |line| {
+        if stop.load(Ordering::SeqCst) {
+            stopped = true;
+            return false;
+        }
+        if let Some(event) = parser.push(line) {
+            match handle(&event) {
+                Ok(Flow::More) => {}
+                Ok(Flow::Done) => {
+                    done = true;
+                    return false;
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    return false;
+                }
+            }
+            if stop.load(Ordering::SeqCst) {
+                stopped = true;
+                return false;
+            }
+        }
+        true
+    })?;
+    check_status(provider, reply.status)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if stopped {
+        return Ok(true);
+    }
+    if !done {
+        // A last event without its blank line.
+        if let Some(event) = parser.push("") {
+            if let Flow::Done = handle(&event)? {
+                return Ok(false);
+            }
+        }
+        return Err(CoreError::BadReply(
+            "the stream ended early (no end event)".to_string(),
+        ));
+    }
+    Ok(false)
+}
+
+/// What a stream handler wants next.
+pub(crate) enum Flow {
+    /// More events.
+    More,
+    /// The end event came.
+    Done,
+}
+
+/// The text of a provider error event: its type or code, and its message
+/// (cut to 200 characters).
+pub(crate) fn error_text(kind: &str, message: &str) -> String {
+    let message: String = message.chars().take(200).collect();
+    format!("the stream ended with an error: {kind}: {message}")
 }
 
 /// Maps a non-success HTTP status to [`CoreError::Http`].
