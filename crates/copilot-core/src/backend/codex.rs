@@ -5,7 +5,7 @@
 //! Before the spawn the core runs `codex features list` and
 //! `codex mcp list --json` (names only; the entries are never printed or
 //! stored). The process gets `--disable` for each risky feature that the
-//! version lists and `-c mcp_servers."<name>".enabled=false` for each MCP
+//! version lists and `-c mcp_servers.<name>.enabled=false` for each MCP
 //! server. After the handshake the core checks positively: a ChatGPT
 //! account, the effective config (`model_provider`, `notify`, the MCP
 //! servers, both endpoint keys) and that no MCP server runs. A failed check
@@ -58,18 +58,12 @@ pub const PREFERRED_MODELS: &[&str] = &["gpt-6-luna", "gpt-5.6-luna"];
 const CHATGPT_HOST: &str = "https://chatgpt.com/";
 
 /// A TOML key in double quotes.
-fn toml_key(name: &str) -> String {
-    let mut out = String::from("\"");
-    for c in name.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+fn bare_key(name: &str) -> Option<&str> {
+    let bare = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    bare.then_some(name)
 }
 
 /// The app-server arguments: `--disable` for each risky feature in
@@ -85,9 +79,12 @@ pub fn codex_args(features: &[String], mcp_names: &[String]) -> Vec<String> {
             args.push(feature.to_string());
         }
     }
-    for name in mcp_names {
+    // Codex reads a quoted key as part of the server name ("invalid
+    // transport"), so only a bare key can be turned off here. Another name
+    // stays: the MCP status check ends the session when that server runs.
+    for name in mcp_names.iter().filter_map(|n| bare_key(n)) {
         args.push("-c".to_string());
-        args.push(format!("mcp_servers.{}.enabled=false", toml_key(name)));
+        args.push(format!("mcp_servers.{name}.enabled=false"));
     }
     for setting in [
         r#"web_search="disabled""#,
@@ -449,9 +446,10 @@ impl CodexSession {
         match init {
             Ok(_) => {}
             Err(RpcError::Timeout) => return Err(self.dead("Codex did not start".to_string())),
-            Err(RpcError::Closed(_)) | Err(RpcError::Error(_)) => {
+            Err(RpcError::Closed(detail)) | Err(RpcError::Error(detail)) => {
                 eprintln!(
-                    "copilot-core: the Codex app-server failed its handshake; using codex exec"
+                    "copilot-core: the Codex app-server failed its handshake ({}); using codex exec",
+                    redact_env(&detail)
                 );
                 self.mode = Mode::Exec;
                 self.state = SessionState::Ready;

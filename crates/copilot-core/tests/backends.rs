@@ -308,7 +308,9 @@ fn codex_args_disable_listed_features_and_each_mcp_server() {
     // a name that is not a bare key cannot be turned off here: the MCP status
     // check ends the session when that server runs.
     assert!(!args.iter().any(|a| a.contains("my.server")), "{args:?}");
-    assert!(!args.iter().any(|a| a.contains('"') && a.starts_with("mcp_servers")));
+    assert!(!args
+        .iter()
+        .any(|a| a.contains('"') && a.starts_with("mcp_servers")));
     assert!(!args.iter().any(|a| a.contains("mcp_servers={}")));
     assert!(!args.iter().any(|a| a.contains("profile")));
 }
