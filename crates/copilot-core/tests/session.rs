@@ -340,6 +340,12 @@ fn f4_no_key_and_no_intent_answers_at_once_with_did_you_mean() {
     ));
     assert_eq!(v["code"], "missing_key");
     assert!(!v["text"].as_str().unwrap().contains("Did you mean"), "{v}");
+    // "blender" is in every question; it must not suggest "save blend file".
+    let v = reply(dispatch(
+        &s,
+        &ask_line(4, "write me a haiku about blender", "OBJECT"),
+    ));
+    assert!(!v["text"].as_str().unwrap().contains("Did you mean"), "{v}");
     // With a key the question still goes to the LLM.
     let _ = job(dispatch(
         &with_key(),
