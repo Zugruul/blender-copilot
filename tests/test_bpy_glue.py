@@ -335,3 +335,35 @@ class BpyGlueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PulseTimerTest(BpyGlueTest):
+    def test_pulse_timer_is_added_and_removed(self):
+        hl = self.highlight
+        hl.apply({"kind": "viewport_point", "keys": ["E"]})
+        self.bpy.app.timers.register.assert_any_call(hl._pulse_tick,
+                                                     first_interval=hl.PULSE_INTERVAL_S)
+        self.bpy.app.timers.is_registered.side_effect = lambda fn: fn is hl._pulse_tick
+        hl.clear()
+        self.bpy.app.timers.unregister.assert_any_call(hl._pulse_tick)
+
+    def test_no_pulse_timer_when_the_preference_is_off(self):
+        hl = self.highlight
+        with mock.patch.object(hl.prefs, "pulse_enabled", return_value=False):
+            hl.apply({"kind": "viewport_point", "keys": ["E"]})
+        registered = [c[0][0] for c in self.bpy.app.timers.register.call_args_list]
+        self.assertNotIn(hl._pulse_tick, registered)
+
+    def test_region_highlight_adds_one_handler_on_its_region(self):
+        hl = self.highlight
+        hl.apply({"kind": "region", "area_type": "VIEW_3D", "region_type": "TOOLS",
+                  "keys": ["E"]})
+        regions = [h[2] for h in hl.STATE.handles]
+        self.assertEqual(regions, ["TOOLS"])
+        hl.clear()
+        self.assertEqual(hl.STATE.handles, [])
+
+    def test_pulse_tick_stops_after_the_highlight(self):
+        hl = self.highlight
+        hl.STATE.plan = None
+        self.assertIsNone(hl._pulse_tick())

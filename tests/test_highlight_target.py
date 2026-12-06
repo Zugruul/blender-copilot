@@ -40,7 +40,8 @@ class PlanHighlightTest(unittest.TestCase):
         self.assertEqual(plan["status"], "Copilot: look at the Outliner")
 
     def test_none_and_bad_input_give_nothing(self):
-        empty = {"label": None, "status": None, "ring": False, "outline": None, "show_me_tab": None}
+        empty = {"label": None, "status": None, "ring": False, "outline": None, "show_me_tab": None,
+                 "hover_area": False, "fallback": None}
         for value in (None, {}, {"kind": "none"}, {"kind": "laser"}, {"kind": "key"},
                       {"kind": "key", "keys": "E"}, {"kind": "properties_tab", "tab": 5}, "x"):
             self.assertEqual(plan_highlight(value), empty, value)
