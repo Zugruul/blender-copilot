@@ -19,6 +19,13 @@
 //!   `session_clear`, `session_close`, `warm`, `warm_cancel`,
 //!   `stop {ask}` and `cli_check {kind}`.
 //!
+//! The core runs no CLI status call on its main loop. `configure` stores
+//! the settings at once; a worker then checks both CLIs and writes a
+//! `status` line, then `configured`, both with the request id. `status`
+//! with `"cli":true` checks the CLIs again. An ask that a missing CLI
+//! status, or a blocking one older than `limits_ms.cli_recheck` (30 s),
+//! holds back checks the CLI on a worker, then runs.
+//!
 //! An ask may name the LLM: `"llm":{"provider":"anthropic","model":"...",
 //! "access":"auto"|"api"|"cli"}` (no access: `api`, as before), or a
 //! session: `"session":"s2"`. An ask with neither uses the active session.
@@ -680,6 +687,28 @@ pub enum Task {
         /// The CLI.
         kind: CliKind,
     },
+    /// The CLI status calls of a configure (the settings are stored at
+    /// dispatch): a status line, then the configured line.
+    Configure {
+        /// The request id.
+        id: Option<u64>,
+    },
+    /// An ask that waits for a CLI status check: the CLI is checked again,
+    /// then the ask runs.
+    Ask {
+        /// The request id.
+        id: u64,
+        /// The question.
+        question: String,
+        /// The Blender context.
+        context: Box<ContextSnapshot>,
+        /// Where the ask goes.
+        target: Target,
+        /// When the ask came.
+        started: Instant,
+        /// The CLI to check.
+        kind: CliKind,
+    },
 }
 
 /// What the core does with a request line.
@@ -737,10 +766,10 @@ pub fn dispatch(session: &Session, line: &str) -> Dispatch {
             stt,
             cli: false,
         } => Dispatch::Reply(session.status_reply(id, &stt, false)),
-        Request::Configure { id, sessions } => Dispatch::Reply(Response::Configured {
-            id,
-            access: session.configure(sessions),
-        }),
+        Request::Configure { id, sessions } => {
+            session.store_settings(sessions);
+            Dispatch::Task(Task::Configure { id })
+        }
         Request::SessionOpen {
             id,
             backend,

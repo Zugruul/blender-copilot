@@ -124,6 +124,11 @@ pub struct LimitsMs {
     pub warm: Option<u64>,
     /// Compaction summary.
     pub summary: Option<u64>,
+    /// Each CLI status call.
+    pub status: Option<u64>,
+    /// The least age of a cached CLI status before an ask that the status
+    /// blocks checks the CLI again (default 30 s).
+    pub cli_recheck: Option<u64>,
 }
 
 /// The session settings from the addon preferences.
@@ -205,9 +210,13 @@ impl SessionSettings {
             gap: ms(o.gap, d.gap),
             total: ms(o.total, d.total),
             warm: ms(o.warm, d.warm),
-            status: d.status,
+            status: ms(o.status, d.status),
             summary: ms(o.summary, d.summary),
         }
+    }
+
+    fn cli_recheck(&self) -> Duration {
+        Duration::from_millis(self.limits_ms.cli_recheck.unwrap_or(30_000))
     }
 
     fn access(&self, provider: ProviderId) -> &str {
@@ -391,11 +400,14 @@ impl Slot {
     /// are in front of it.
     fn enqueue(&self, id: u64) -> Result<usize, CoreError> {
         let mut q = lock(&self.queue);
-        let pending = q.waiting.len() + usize::from(q.running.is_some());
+        // A warm-up holds the session like a running turn: at most
+        // MAX_WAITING asks wait behind it.
+        let holder = q.running.is_some() || q.warming;
+        let pending = q.waiting.len() + usize::from(holder);
         if pending > MAX_WAITING {
             return Err(CoreError::SessionBusy);
         }
-        let ahead = pending + usize::from(q.warming && q.running.is_none());
+        let ahead = pending;
         q.waiting.push_back(id);
         Ok(ahead)
     }
@@ -715,8 +727,9 @@ struct State {
     active: Option<String>,
     next_chat: u64,
     settings: SessionSettings,
-    /// The last status of each CLI, with the Settings path it was made for.
-    cli: BTreeMap<CliKind, (String, CliStatus)>,
+    /// The last status of each CLI, with the Settings path it was made for
+    /// and when it was made.
+    cli: BTreeMap<CliKind, (String, CliStatus, Instant)>,
 }
 
 impl State {
@@ -782,8 +795,24 @@ impl State {
     fn cli_cached(&self, kind: CliKind) -> Option<&CliStatus> {
         self.cli
             .get(&kind)
-            .filter(|(path, _)| path == self.settings.path(kind))
-            .map(|(_, status)| status)
+            .filter(|(path, _, _)| path == self.settings.path(kind))
+            .map(|(_, status, _)| status)
+    }
+
+    /// `true` when the cached status of `kind` is missing, or blocks an ask
+    /// and is old enough to check again.
+    fn cli_needs_check(&self, kind: CliKind) -> bool {
+        match self
+            .cli
+            .get(&kind)
+            .filter(|(path, _, _)| path == self.settings.path(kind))
+        {
+            None => true,
+            Some((_, status, at)) => {
+                let blocks = !(status.found && status.signed_in && status.on_subscription);
+                blocks && at.elapsed() >= self.settings.cli_recheck()
+            }
+        }
     }
 }
 
@@ -870,8 +899,10 @@ impl Session {
 
     // -- Settings, CLI status and access --------------------------------------
 
-    /// Stores the session settings; returns how each access resolves.
-    pub fn configure(&self, settings: SessionSettings) -> Vec<AccessInfo> {
+    /// Stores the session settings at once (on the main loop, so the next
+    /// request sees them). The CLI status calls run in
+    /// [`Session::finish_configure`] on a worker thread.
+    pub fn store_settings(&self, settings: SessionSettings) {
         let settings = settings.clamped();
         {
             let mut state = self.lock();
@@ -888,12 +919,27 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Stores the settings, checks both CLIs, and returns how each access
+    /// resolves (for a caller without a worker thread).
+    pub fn configure(&self, settings: SessionSettings) -> Vec<AccessInfo> {
+        self.store_settings(settings);
         for kind in CliKind::ALL {
-            if settings.access(kind.provider()) != "api" {
-                self.cli_status(kind, false);
-            }
+            self.cli_status(kind, true);
         }
-        self.access_info()
+        self.access_info(true)
+    }
+
+    /// The worker part of configure: checks both CLIs (for every access,
+    /// so Settings shows each CLI), writes a status line with the request
+    /// id, then the configured line.
+    fn finish_configure(&self, id: Option<u64>, emit: &mut dyn FnMut(Response)) {
+        emit(self.status_reply(id, &SttOptions::default(), true));
+        emit(Response::Configured {
+            id,
+            access: self.access_info(true),
+        });
     }
 
     /// The status of a CLI, from the cache unless `force`.
@@ -912,12 +958,15 @@ impl Session {
         };
         let path = find_cli(kind, &setting, &self.cli_env);
         let status = cli_status(kind, path.as_deref(), limit);
-        self.lock().cli.insert(kind, (setting, status.clone()));
+        self.lock()
+            .cli
+            .insert(kind, (setting, status.clone(), Instant::now()));
         status
     }
 
-    /// The backend of an access setting for `provider`.
-    fn resolve(&self, provider: ProviderId, access: &str) -> BackendId {
+    /// The backend of an access setting for `provider`. Without `refresh`
+    /// it runs no status call: Auto with no cached status is the API.
+    fn resolve(&self, provider: ProviderId, access: &str, refresh: bool) -> BackendId {
         let Some(kind) = CliKind::for_provider(provider) else {
             return BackendId::Api(provider);
         };
@@ -927,8 +976,12 @@ impl Session {
                 if self.keys.has_key(provider) {
                     return BackendId::Api(provider);
                 }
-                let status = self.cli_status(kind, false);
-                if status.signed_in && status.on_subscription {
+                let status = if refresh {
+                    Some(self.cli_status(kind, false))
+                } else {
+                    self.lock().cli_cached(kind).cloned()
+                };
+                if status.is_some_and(|s| s.signed_in && s.on_subscription) {
                     BackendId::Cli(kind)
                 } else {
                     BackendId::Api(provider)
@@ -938,13 +991,13 @@ impl Session {
         }
     }
 
-    fn access_info(&self) -> Vec<AccessInfo> {
+    fn access_info(&self, refresh: bool) -> Vec<AccessInfo> {
         let settings = self.lock().settings.clone();
         ProviderId::ALL
             .into_iter()
             .map(|provider| {
                 let setting = settings.access(provider).to_string();
-                let backend = self.resolve(provider, &setting);
+                let backend = self.resolve(provider, &setting, refresh);
                 let what = match backend {
                     BackendId::Api(_) => "API key".to_string(),
                     BackendId::Cli(kind) => format!("Subscription ({})", kind.label()),
@@ -962,6 +1015,18 @@ impl Session {
                 }
             })
             .collect()
+    }
+
+    /// Whether a warm-up may start: the session is usable, or its CLI has
+    /// no status yet (the configure task still runs). The backend's own
+    /// start checks (init line, account/read) stay positive either way.
+    fn may_warm(&self, state: &State, chat: &Chat) -> bool {
+        match chat.backend {
+            BackendId::Cli(kind) if state.cli_cached(kind).is_none() => {
+                chat.slot.as_ref().and_then(|s| s.dead()).is_none()
+            }
+            _ => self.usable(state, chat).is_ok(),
+        }
     }
 
     /// Whether a session can answer an open question.
@@ -1021,6 +1086,7 @@ impl Session {
             .cli_cached(kind)
             .and_then(|s| s.path.clone())
             .map(std::path::PathBuf::from)
+            .or_else(|| find_cli(kind, state.settings.path(kind), &self.cli_env))
             .unwrap_or_else(|| kind.as_str().into());
         let limits = state.settings.limits();
         let system = cli_system_prompt();
@@ -1047,11 +1113,12 @@ impl Session {
     }
 
     /// The backend and model of a target, and the session id when it
-    /// exists. Runs CLI status calls when the cache is empty, so it never
-    /// holds the state lock.
+    /// exists. With `refresh` it runs CLI status calls when the cache is
+    /// empty (so it never holds the state lock); without, it runs none.
     fn resolve_target(
         &self,
         target: Target,
+        refresh: bool,
     ) -> Result<(BackendId, String, Option<String>), CoreError> {
         let target = match target {
             Target::Active => match self.lock().active.clone() {
@@ -1077,7 +1144,7 @@ impl Session {
                 access,
                 explicit_model,
             } => {
-                let backend = self.resolve(choice.provider, access.trim());
+                let backend = self.resolve(choice.provider, access.trim(), refresh);
                 let model = self.chat_model(backend, &choice, explicit_model.as_deref());
                 Ok((backend, model, None))
             }
@@ -1089,6 +1156,11 @@ impl Session {
 
     /// Handles an ask: a router answer at once (with a guide for a recipe
     /// intent), or an LLM job (a CLI job is queued in its session here).
+    ///
+    /// The main loop runs no CLI status call: when the ask needs a CLI
+    /// status that is missing, or one that blocks the ask and is older than
+    /// the recheck interval, the ask comes back as [`Task::Ask`]. The task
+    /// checks the CLI again on a worker thread, then runs the ask.
     pub fn ask(
         &self,
         id: u64,
@@ -1097,14 +1169,49 @@ impl Session {
         target: Target,
         started: Instant,
     ) -> Dispatch {
-        let (backend, model, existing) = match self.resolve_target(target) {
-            Ok(found) => found,
-            Err(error) => {
-                return Dispatch::Reply(error_response(Some(id), &error, elapsed_ms(started)))
+        self.ask_inner(id, question, context, target, started, None)
+    }
+
+    /// The CLI an ask's access depends on: its CLI backend, or the CLI that
+    /// Auto would pick when there is no key.
+    fn cli_of(&self, backend: BackendId, auto: bool) -> Option<CliKind> {
+        match backend {
+            BackendId::Cli(kind) => Some(kind),
+            BackendId::Api(p) if auto && !self.keys.has_key(p) => CliKind::for_provider(p),
+            BackendId::Api(_) => None,
+        }
+    }
+
+    fn ask_inner(
+        &self,
+        id: u64,
+        question: String,
+        context: ContextSnapshot,
+        target: Target,
+        started: Instant,
+        checked: Option<CliKind>,
+    ) -> Dispatch {
+        let auto = matches!(&target, Target::Llm { access, .. } if access.trim() == "auto");
+        let (backend, model, existing) =
+            match self.resolve_target(target.clone(), checked.is_some()) {
+                Ok(found) => found,
+                Err(error) => {
+                    return Dispatch::Reply(error_response(Some(id), &error, elapsed_ms(started)))
+                }
+            };
+        if checked.is_none() {
+            if let Some(kind) = self.cli_of(backend, auto) {
+                if self.lock().cli_needs_check(kind) {
+                    return Dispatch::Task(Task::Ask {
+                        id,
+                        question,
+                        context: Box::new(context),
+                        target,
+                        started,
+                        kind,
+                    });
+                }
             }
-        };
-        if let BackendId::Cli(kind) = backend {
-            self.cli_status(kind, false);
         }
         let mut state = self.lock();
         state.ask_seq += 1;
@@ -1247,8 +1354,10 @@ impl Session {
         if let Err(error) = backend.warm() {
             slot.note_backend(backend.as_ref());
             drop(backend);
-            if let CoreError::SessionDead(reason) = &error {
-                slot.mark_dead(reason);
+            match &error {
+                CoreError::SessionDead(reason) => slot.mark_dead(reason),
+                CoreError::TurnTimeout(_) => slot.set_restart(),
+                _ => {}
             }
             emit(self.error_for(&job, &error, elapsed_ms(started)));
             drop(guard);
@@ -1284,10 +1393,25 @@ impl Session {
                 }
             }
         });
+        if result.is_ok() {
+            let tail = filter.finish();
+            if !tail.is_empty() {
+                emit(Response::AnswerDelta {
+                    id,
+                    session: session.clone(),
+                    text: tail,
+                });
+            }
+        }
         let model = backend.model().to_string();
         slot.note_backend(backend.as_ref());
         drop(backend);
         let latency = elapsed_ms(started);
+        if matches!(result, Err(CoreError::TurnTimeout(_))) {
+            // The live context may hold the timed-out turn: the next ask
+            // starts a new context with the replay.
+            slot.set_restart();
+        }
         let response = match result {
             Ok(turn) => self.finish_cli(
                 &job,
@@ -1699,18 +1823,15 @@ impl Session {
     ) -> Result<SessionReply, CoreError> {
         let choice = LlmChoice::new(Some(&field.provider), model)?;
         let access = field.access.clone().unwrap_or_else(|| "auto".to_string());
-        let backend = self.resolve(choice.provider, access.trim());
+        let backend = self.resolve(choice.provider, access.trim(), false);
         let model = self.chat_model(backend, &choice, model);
-        if let BackendId::Cli(kind) = backend {
-            self.cli_status(kind, false);
-        }
         let mut state = self.lock();
         let (chat_id, existing) = state.find_or_open(backend, &model);
         state.active = Some(chat_id.clone());
         if warm {
             let usable = state
                 .chat(&chat_id)
-                .is_some_and(|c| self.usable(&state, c).is_ok());
+                .is_some_and(|c| self.may_warm(&state, c));
             if usable {
                 if let Some(slot) = self.slot_for(&mut state, &chat_id) {
                     spawn_warm(slot);
@@ -1822,7 +1943,7 @@ impl Session {
         let chat = state
             .chat(chat_id)
             .ok_or_else(|| CoreError::BadRequest(format!("unknown session {chat_id}")))?;
-        if self.usable(&state, chat).is_ok() {
+        if self.may_warm(&state, chat) {
             if let Some(slot) = self.slot_for(&mut state, chat_id) {
                 spawn_warm(slot);
             }
@@ -1887,7 +2008,7 @@ impl Session {
             stt,
             tts,
             cli,
-            access: self.access_info(),
+            access: self.access_info(check_cli),
         }
     }
 
@@ -1914,6 +2035,25 @@ impl Session {
         match task {
             Task::Status { id, stt } => emit(self.status_reply(id, &stt, true)),
             Task::CliCheck { id, kind } => emit(self.cli_check(id, kind)),
+            Task::Configure { id } => self.finish_configure(id, emit),
+            Task::Ask {
+                id,
+                question,
+                context,
+                target,
+                started,
+                kind,
+            } => {
+                self.cli_status(kind, true);
+                match self.ask_inner(id, question, *context, target, started, Some(kind)) {
+                    Dispatch::Reply(response) => emit(response),
+                    Dispatch::Llm(job) if job.cli => self.run_cli(job, emit),
+                    _ => {
+                        let error = CoreError::Cli("the ask needs an API client".to_string());
+                        emit(error_response(Some(id), &error, elapsed_ms(started)));
+                    }
+                }
+            }
         }
     }
 
