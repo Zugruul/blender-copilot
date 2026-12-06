@@ -672,3 +672,28 @@ fn stop_ends_a_streaming_api_ask_and_keeps_the_partial_text() {
         "the stopped turn is stored"
     );
 }
+
+#[test]
+fn stop_reaches_an_api_ask_before_its_worker_starts() {
+    let mut events = responses_events(&["One. ", "Two."]);
+    events.extend(responses_end("One. Two."));
+    let f = fake(200, &sse(&events), 0);
+    let llm = LlmClient::with_transport(f.transport, key());
+    let s = api_session();
+    let Dispatch::Llm(job) = dispatch(&s, &ask_line(5)) else {
+        panic!("expected an LLM job");
+    };
+    let stop = dispatch(&s, r#"{"type":"stop","id":6,"ask":5}"#);
+    let Dispatch::Reply(stopping) = stop else {
+        panic!("{stop:?}");
+    };
+    assert_eq!(to_value(stopping)["found"], true);
+    let mut lines = Vec::new();
+    s.run_llm(job, &llm, &mut |r| lines.push(to_value(r)));
+    let answer = lines.last().unwrap();
+    assert_eq!(answer["stopped"], true, "{answer}");
+    assert!(
+        !lines.iter().any(|l| l["type"] == "answer_delta"),
+        "{lines:?}"
+    );
+}
