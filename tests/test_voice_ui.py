@@ -367,6 +367,24 @@ class VoiceUiTest(unittest.TestCase):
         self.assertIn("copilot.step_next", layout.kinds("operator"))
         self.assertIn("copilot.steps_view_cycle", layout.kinds("operator"))
 
+    def test_a_new_answer_opens_on_step_one_also_at_a_reused_address(self):
+        # Review 1 finding 4: the step was keyed by id() of the answer dict.
+        answer = {"role": "copilot", "text": "1. a\n2. b\n3. c\n4. d", "meta": "",
+                  "show_me_tab": None}
+        self.ops.STATE.messages = [{"role": "you", "text": "q", "meta": "",
+                                    "show_me_tab": None}, answer]
+        for _ in range(3):
+            self.ops.COPILOT_OT_step_next().execute(mock.MagicMock())
+        self.assertEqual(self.ops.local_index(), 3)
+        with mock.patch.object(self.ops, "_client", return_value=self.client):
+            self.ops.COPILOT_OT_new_chat().execute(mock.MagicMock())
+        # The same dict object (same id) now holds a new answer.
+        answer.clear()
+        answer.update({"role": "copilot", "text": "1. e\n2. f", "meta": "", "show_me_tab": None})
+        self.ops.STATE.messages[:] = [{"role": "you", "text": "q2", "meta": "",
+                                       "show_me_tab": None}, answer]
+        self.assertEqual(self.ops.local_index(), 0)
+
     def test_the_steps_view_cycles_in_the_preferences_with_step_first(self):
         calls = [c.kwargs for c in self.bpy.props.EnumProperty.call_args_list
                  if c.kwargs.get("name") == "Steps view"]
