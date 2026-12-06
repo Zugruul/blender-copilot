@@ -26,7 +26,7 @@ Date: 2026-12-06. Lane: blender-copilot-v2, branch feat/v2. This addendum adds t
 
 ## 2. Downloads (pinned, SHA-256 checked)
 
-`scripts/fetch_voice.py` downloads into a folder that git ignores (default `.voice/` in the repo; the user can give another folder). It checks each SHA-256 and removes a file whose checksum is wrong.
+`scripts/fetch_voice.py` downloads into the voice folder the core searches (below); `--dest` gives another folder, for example `.voice/` in the repo, which git ignores. It checks each SHA-256 and removes a file whose checksum is wrong.
 
 | File | Source | Size | SHA-256 |
 |---|---|---|---|
