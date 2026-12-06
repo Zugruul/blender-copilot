@@ -10,7 +10,8 @@
 //! words ("top", "bottom", ...) and filler words ("it", "this", ...) may sit
 //! there. When the words are found but the gap holds any other word, the
 //! match is rejected and blocks the router (the question goes to the LLM),
-//! unless an exact phrase of another intent spans the same tokens or more.
+//! unless an exact phrase (of any intent, its own too) spans the same tokens
+//! or more.
 //! A part word in the question fills the intent's part steps.
 //!
 //! "Ask Copilot about this": an empty question, "what is this", "what does
@@ -918,11 +919,10 @@ impl Router {
         let blocked = all.iter().any(|hits| {
             hits.rejected.iter().any(|loose| {
                 !all.iter().any(|other| {
-                    other.intent.id != hits.intent.id
-                        && other
-                            .accepted
-                            .iter()
-                            .any(|hit| hit.exact && hit.span.contains(loose))
+                    other
+                        .accepted
+                        .iter()
+                        .any(|hit| hit.exact && hit.span.contains(loose))
                 })
             })
         });
