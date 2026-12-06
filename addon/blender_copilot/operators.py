@@ -44,6 +44,7 @@ class _State:
     status = None  # the last status reply: providers' key state, voice engines
     totals = None  # session totals per provider, from the last LLM answer
     voices = []  # voice names from the last voices reply
+    voice_items = []  # the Voice drop-down items (Blender needs a kept reference)
     listen = "idle"  # "idle", "starting", "listening" or "transcribing"
     speak_id = None  # the id of the speak request that runs
     sessions = []  # from the last session_list reply
@@ -146,12 +147,22 @@ def stop_speaking():
         STATE.client.speak_stop()
 
 
+def _tts(context):
+    """The speech options: the chosen voice, or the default when it is gone."""
+    return sm.tts_options(prefs.settings(context), STATE.voices)
+
+
+def voice_note(context):
+    """The note when the chosen voice is gone, else None."""
+    return sm.chosen_voice(prefs.settings(context), STATE.voices)[1]
+
+
 def _speak_next():
     """Speaks the next waiting sentence when no speech runs."""
     if STATE.speak_id is not None or not STATE.speech or STATE.client is None:
         return
     text = STATE.speech.pop(0)
-    STATE.speak_id = STATE.client.speak(text, sm.tts_options(prefs.settings(bpy.context)))
+    STATE.speak_id = STATE.client.speak(text, _tts(bpy.context))
 
 
 def _speech_feed(request_id, text, final=False):
@@ -718,6 +729,8 @@ class COPILOT_OT_settings(bpy.types.Operator):
     def invoke(self, context, event):
         # The CLIs are checked again: a sign-in after start shows here.
         _request_status(context, cli=True)
+        # The Voice drop-down lists the voices the speech engine has now.
+        _client(context).voices(sm.tts_options(prefs.settings(context)))
         return context.window_manager.invoke_popup(self, width=480)
 
     def draw(self, context):
@@ -745,8 +758,22 @@ class COPILOT_OT_refresh_status(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class COPILOT_OT_test_voice(bpy.types.Operator):
+    """Speak one short sentence with the chosen voice"""
+
+    bl_idname = "copilot.test_voice"
+    bl_label = "Test voice"
+
+    def execute(self, context):
+        stop_speaking()
+        client = STATE.client if STATE.client is not None else _client(context)
+        STATE.speak_id = client.speak(sm.TEST_SENTENCE, _tts(context))
+        _ensure_timer()
+        return {"FINISHED"}
+
+
 class COPILOT_OT_list_voices(bpy.types.Operator):
-    """List the voices of the system speech engine"""
+    """Read the voice list of the system speech engine again"""
 
     bl_idname = "copilot.list_voices"
     bl_label = "List voices"
@@ -1138,6 +1165,7 @@ CLASSES = [
     COPILOT_OT_settings,
     COPILOT_OT_refresh_status,
     COPILOT_OT_list_voices,
+    COPILOT_OT_test_voice,
     COPILOT_OT_new_chat,
     COPILOT_OT_stop,
     COPILOT_OT_stop_speech,

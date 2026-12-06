@@ -38,6 +38,27 @@ def _speak_changed(self, context):
         operators.stop_speaking()
 
 
+def _voice_items(self, context):
+    """The Voice drop-down items (Blender needs a kept reference)."""
+    from . import operators
+
+    items = sm.voice_items(operators.STATE.voices, getattr(self, "tts_voice", ""))
+    operators.STATE.voice_items = [(i, name, tip, n) for n, (i, name, tip) in enumerate(items)]
+    return operators.STATE.voice_items
+
+
+def _voice_get(self):
+    chosen = getattr(self, "tts_voice", "") or sm.VOICE_DEFAULT
+    ids = [item[0] for item in _voice_items(self, None)]
+    return ids.index(chosen) if chosen in ids else 0
+
+
+def _voice_set(self, value):
+    items = _voice_items(self, None)
+    if 0 <= value < len(items):
+        self.tts_voice = "" if items[value][0] == sm.VOICE_DEFAULT else items[value][0]
+
+
 class CopilotPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
@@ -154,7 +175,10 @@ class CopilotPreferences(bpy.types.AddonPreferences):
                     "answers stay silent (Stop speech ends the one that plays)",
         default=False, update=_speak_changed)
     tts_voice: bpy.props.StringProperty(
-        name="Voice", description="The voice name. Empty: the system default", default="")
+        name="Voice name", description="The voice name. Empty: the system default", default="")
+    tts_voice_pick: bpy.props.EnumProperty(
+        name="Voice", description="The voice that speaks the answers",
+        items=_voice_items, get=_voice_get, set=_voice_set)
     tts_rate: bpy.props.IntProperty(
         name="Rate", description="Speech rate, -10 (slow) to 10 (fast)", default=0,
         min=-10, max=10)
@@ -249,10 +273,12 @@ def draw_settings(layout, p, status, totals, voices=None, sessions=None, subscri
     _lines(col, [sm.engine_line("Voice output", voice.get("tts") if status else None)])
     col.prop(p, "speak_answers")
     row = col.row(align=True)
-    row.prop(p, "tts_voice")
-    row.operator("copilot.list_voices", text="", icon="VIEWZOOM")
-    if voices:
-        col.label(text="Voices: " + ", ".join(voices[:8]))
+    row.prop(p, "tts_voice_pick")
+    row.operator("copilot.list_voices", text="", icon="FILE_REFRESH")
+    row.operator("copilot.test_voice", text="", icon="PLAY_SOUND")
+    _, note = sm.chosen_voice({"tts_voice": getattr(p, "tts_voice", "")}, voices)
+    if note:
+        col.label(text=note, icon="ERROR")
     col.prop(p, "tts_rate")
     layout.operator("copilot.refresh_status", icon="FILE_REFRESH")
 

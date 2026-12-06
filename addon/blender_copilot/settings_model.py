@@ -283,10 +283,39 @@ def stt_options(settings):
     return out
 
 
-def tts_options(settings):
-    """The "tts" field of speak and voices."""
-    out = {"rate": max(-10, min(int(settings.get("tts_rate") or 0), 10))}
+VOICE_DEFAULT = "DEFAULT"
+TEST_SENTENCE = "Hello, this is the Copilot voice."
+
+
+def voice_items(voices, chosen):
+    """(id, name, description) of the Voice drop-down: System default first,
+    then the voices of the speech engine. A chosen voice that is gone still
+    shows, marked, so the choice does not change by itself."""
+    items = [(VOICE_DEFAULT, "System default", "The default voice of the system")]
+    for name in voices or ():
+        items.append((name, name, "Speak with " + name))
+    if chosen and chosen not in (voices or ()):
+        label = chosen + " (not installed)" if voices else chosen
+        items.append((chosen, label, "The chosen voice"))
+    return items
+
+
+def chosen_voice(settings, voices):
+    """(voice for speech or None, note or None). A chosen voice that the
+    known voice list does not have falls back to the system default."""
     voice = _text(settings, "tts_voice")
+    if not voice:
+        return None, None
+    if voices and voice not in voices:
+        return None, "Voice {} is not installed: the system default speaks.".format(voice)
+    return voice, None
+
+
+def tts_options(settings, voices=None):
+    """The "tts" field of speak and voices (the fallback voice when the
+    chosen one is not installed)."""
+    out = {"rate": max(-10, min(int(settings.get("tts_rate") or 0), 10))}
+    voice, _ = chosen_voice(settings, voices)
     if voice:
         out["voice"] = voice
     return out

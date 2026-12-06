@@ -568,7 +568,7 @@ def ux_checks():
         props = [v for k, v in calls if k == "prop"]
         labels = [v for k, v in calls if k == "label"]
         for name in ("provider", "model_xai", "core_path", "stt_model", "mic_device",
-                     "speak_answers", "tts_voice", "tts_rate"):
+                     "speak_answers", "tts_voice_pick", "tts_rate"):
             expect(name in props, "no {} in {}".format(name, props))
         expect(not [p for p in props if "key" in p.lower()], "key field in {}".format(props))
         expect(any("setx XAI_API_KEY" in t for t in labels), "no setx help: {}".format(labels))

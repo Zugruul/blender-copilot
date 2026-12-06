@@ -169,7 +169,7 @@ class VoiceUiTest(unittest.TestCase):
         props = layout.kinds("prop")
         labels = layout.kinds("label")
         for name in ("provider", "model_xai", "core_path", "stt_model", "mic_device",
-                     "speak_answers", "tts_voice", "tts_rate"):
+                     "speak_answers", "tts_voice_pick", "tts_rate"):
             self.assertIn(name, props)
         self.assertNotIn("model_openai", props, "only the chosen provider's models show")
         self.assertFalse([p for p in props if "key" in p.lower()], props)
@@ -572,8 +572,8 @@ class VoiceUiTest(unittest.TestCase):
         self.assertNotIn("voice", self.client.speak.call_args.args[1])
         layout = FakeLayout()
         self.panel.VIEW3D_PT_copilot_details.draw(mock.MagicMock(layout=layout), mock.MagicMock())
-        lines = layout.kinds("label")
-        self.assertIn("Voice Hazel is not installed: the system default speaks.", lines)
+        joined = " ".join(layout.kinds("label"))
+        self.assertIn("Voice Hazel is not installed: the system default speaks.", joined)
 
     def test_test_voice_speaks_one_short_sentence_with_the_chosen_voice(self):
         self.settings.update(tts_voice="Zira")

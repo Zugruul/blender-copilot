@@ -203,7 +203,9 @@ class VIEW3D_PT_copilot_details(bpy.types.Panel):
         pct = getattr(p, "compact_pct", None) if p is not None else None
         width = panel_wrap_width(context)
         col = layout.column(align=True)
-        for text in pm.details_lines(_shown_session(state), pct, state.memory, state.totals):
+        lines = pm.details_lines(_shown_session(state), pct, state.memory, state.totals)
+        note = operators.voice_note(context)
+        for text in lines + ([note] if note else []):
             for line in wrap_text(text, width):
                 col.label(text=line)
 
