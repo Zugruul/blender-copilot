@@ -1,11 +1,9 @@
 //! Tests of the text helpers of streaming: the highlight hold-back, the
 //! scene summary budget, and the CLI status parsers.
 
-use copilot_core::backend::cli::{
-    find_cli, parse_claude_auth, parse_codex_login, CliEnv,
-};
-use copilot_core::backend::CliKind;
+use copilot_core::backend::cli::{find_cli, parse_claude_auth, parse_codex_login, CliEnv};
 use copilot_core::backend::stream::DeltaFilter;
+use copilot_core::backend::CliKind;
 use copilot_core::context::ContextSnapshot;
 use serde_json::json;
 
@@ -68,8 +66,7 @@ fn big_context() -> ContextSnapshot {
 
 #[test]
 fn the_scene_summary_fits_its_budget_by_dropping_from_the_end() {
-    let mut context = big_context();
-    context.cap();
+    let context = big_context();
     let summary = context.scene_summary();
     assert!(summary.chars().count() <= 1024, "{}", summary.len());
     let value: serde_json::Value = serde_json::from_str(&summary).unwrap();
@@ -90,7 +87,9 @@ fn status_parsers_keep_only_the_named_fields() {
     assert!(auth.signed_in && auth.on_subscription);
     assert_eq!(auth.plan.as_deref(), Some("max"));
     assert!(!format!("{auth:?}").contains("example.com"));
-    let key = parse_claude_auth(r#"{"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty"}"#);
+    let key = parse_claude_auth(
+        r#"{"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty"}"#,
+    );
     assert!(key.signed_in && !key.on_subscription);
     let out = parse_claude_auth(r#"{"loggedIn": false}"#);
     assert!(!out.signed_in);

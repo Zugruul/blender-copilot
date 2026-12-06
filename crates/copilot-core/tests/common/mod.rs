@@ -84,6 +84,17 @@ impl Fake {
             .collect()
     }
 
+    /// The argv lists of the long-lived processes only (no status calls):
+    /// Claude stream-json processes and Codex app-servers.
+    pub fn sessions(&self) -> Vec<Vec<String>> {
+        self.argvs()
+            .into_iter()
+            .filter(|a| {
+                a.iter().any(|x| x == "stream-json") || a.first().is_some_and(|x| x == "app-server")
+            })
+            .collect()
+    }
+
     /// The user texts a Claude fake got (one per turn).
     pub fn claude_turns(&self) -> Vec<String> {
         self.stdin()

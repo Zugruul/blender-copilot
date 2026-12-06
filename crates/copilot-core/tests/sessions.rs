@@ -107,7 +107,11 @@ fn spawn_job(
     })
 }
 
-fn wait_for(rx: &mpsc::Receiver<(u64, Value)>, seen: &mut Vec<(u64, Value)>, pred: impl Fn(&(u64, Value)) -> bool) {
+fn wait_for(
+    rx: &mpsc::Receiver<(u64, Value)>,
+    seen: &mut Vec<(u64, Value)>,
+    pred: impl Fn(&(u64, Value)) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while !seen.iter().any(&pred) {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -138,12 +142,21 @@ fn subscription_access_with_no_api_key_answers_through_the_cli() {
     let s = no_key();
     configure(&s, claude_cfg(&fake));
     let lines = run(&s, &claude_ask(1, "zzq one"));
-    let deltas: Vec<&Value> = lines.iter().filter(|l| l["type"] == "answer_delta").collect();
+    let deltas: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["type"] == "answer_delta")
+        .collect();
     assert!(!deltas.is_empty(), "{lines:?}");
     assert!(deltas.iter().all(|d| d["id"] == 1 && d["session"] == "s1"));
     let a = answer(&lines);
     assert_eq!(a["source"], "llm");
-    assert!(a["text"].as_str().unwrap().starts_with("Answer 1 to: zzq one"), "{a}");
+    assert!(
+        a["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Answer 1 to: zzq one"),
+        "{a}"
+    );
     assert_eq!(a["session"], "s1");
     assert_eq!(a["usage"]["access"], "cli");
     assert_eq!(a["usage"]["cost_kind"], "notional");
@@ -172,23 +185,41 @@ fn a_signed_out_or_missing_cli_gives_the_cli_form_and_the_router_still_answers()
     configure(&s, claude_cfg(&fake));
     let v = reply(dispatch(&s, &claude_ask(1, "zzq one")));
     assert_eq!(v["code"], "cli_signed_out");
-    assert!(v["text"].as_str().unwrap().contains("Claude Code is not signed in"), "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("Claude Code is not signed in"),
+        "{v}"
+    );
     let v = reply(dispatch(&s, &claude_ask(2, "how do I extrude?")));
     assert_eq!(v["source"], "router");
     assert!(fake.claude_turns().is_empty());
 
     let missing = no_key();
-    configure(&missing, json!({"claude_path": "/nonexistent/claude", "anthropic_access": "cli"}));
+    configure(
+        &missing,
+        json!({"claude_path": "/nonexistent/claude", "anthropic_access": "cli"}),
+    );
     let v = reply(dispatch(&missing, &claude_ask(1, "zzq one")));
     assert_eq!(v["code"], "cli_missing");
-    assert!(v["text"].as_str().unwrap().contains("Claude Code was not found"), "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("Claude Code was not found"),
+        "{v}"
+    );
 }
 
 #[test]
 fn auto_resolves_to_the_key_then_the_signed_in_cli_then_the_key() {
     let fake = Fake::new("claude", &[]);
     let with_key = session(KeySource::Fixed(Some("k".into())));
-    let v = configure(&with_key, json!({"claude_path": fake.path, "anthropic_access": "auto"}));
+    let v = configure(
+        &with_key,
+        json!({"claude_path": fake.path, "anthropic_access": "auto"}),
+    );
     let anthropic = |v: &Value| {
         v["access"]
             .as_array()
@@ -199,11 +230,17 @@ fn auto_resolves_to_the_key_then_the_signed_in_cli_then_the_key() {
             .clone()
     };
     assert_eq!(anthropic(&v)["resolved"], "api");
-    let j = job(dispatch(&with_key, &ask_line(1, "zzq one", "anthropic", "auto")));
+    let j = job(dispatch(
+        &with_key,
+        &ask_line(1, "zzq one", "anthropic", "auto"),
+    ));
     assert!(!j.cli);
 
     let s = no_key();
-    let v = configure(&s, json!({"claude_path": fake.path, "anthropic_access": "auto"}));
+    let v = configure(
+        &s,
+        json!({"claude_path": fake.path, "anthropic_access": "auto"}),
+    );
     assert_eq!(anthropic(&v)["resolved"], "cli");
     assert_eq!(anthropic(&v)["label"], "Auto: Subscription (Claude Code)");
     let j = job(dispatch(&s, &ask_line(1, "zzq one", "anthropic", "auto")));
@@ -211,7 +248,10 @@ fn auto_resolves_to_the_key_then_the_signed_in_cli_then_the_key() {
 
     let out = Fake::new("claude", &["--mode", "signed_out"]);
     let s = no_key();
-    let v = configure(&s, json!({"claude_path": out.path, "anthropic_access": "auto"}));
+    let v = configure(
+        &s,
+        json!({"claude_path": out.path, "anthropic_access": "auto"}),
+    );
     assert_eq!(anthropic(&v)["resolved"], "api");
     let v = reply(dispatch(&s, &ask_line(1, "zzq one", "anthropic", "auto")));
     assert_eq!(v["code"], "missing_key");
@@ -238,7 +278,10 @@ fn session_open_returns_the_existing_session_for_a_taken_key() {
     assert_eq!(api["session"], "s2");
     assert_eq!(api["label"], "Anthropic API · claude-haiku-5-5");
     assert_eq!(api["state"], "dead");
-    assert!(api["reason"].as_str().unwrap().contains("ANTHROPIC_API_KEY"));
+    assert!(api["reason"]
+        .as_str()
+        .unwrap()
+        .contains("ANTHROPIC_API_KEY"));
     assert_eq!(sessions(&s).len(), 2);
 }
 
@@ -256,7 +299,9 @@ fn an_ask_naming_a_session_uses_it() {
     .to_string();
     let a = answer(&run(&s, &line));
     assert_eq!(a["session"], "s1");
-    assert!(fake.argvs()[0].windows(2).any(|w| w == ["--model", "sonnet"]));
+    assert!(fake.sessions()[0]
+        .windows(2)
+        .any(|w| w == ["--model", "sonnet"]));
     let bad = json!({"v": 2, "id": 8, "type": "ask", "question": "zzq", "session": "s9"});
     let v = reply(dispatch(&s, &bad.to_string()));
     assert_eq!(v["code"], "bad_request");
@@ -285,13 +330,23 @@ fn two_asks_to_one_session_run_in_order_without_mixing() {
     wait_for(&rx, &mut seen, |(i, v)| *i == 2 && v["type"] == "answer");
     h1.join().unwrap();
     h2.join().unwrap();
-    let queued: Vec<&Value> = seen.iter().filter(|(_, v)| v["type"] == "queued").map(|(_, v)| v).collect();
+    let queued: Vec<&Value> = seen
+        .iter()
+        .filter(|(_, v)| v["type"] == "queued")
+        .map(|(_, v)| v)
+        .collect();
     assert_eq!(queued.len(), 1, "{seen:?}");
     assert_eq!(queued[0]["id"], 2);
     assert_eq!(queued[0]["position"], 1);
     assert_eq!(queued[0]["session"], "s1");
-    let first_answer = seen.iter().position(|(i, v)| *i == 1 && v["type"] == "answer").unwrap();
-    let first_delta_2 = seen.iter().position(|(i, v)| *i == 2 && v["type"] == "answer_delta").unwrap();
+    let first_answer = seen
+        .iter()
+        .position(|(i, v)| *i == 1 && v["type"] == "answer")
+        .unwrap();
+    let first_delta_2 = seen
+        .iter()
+        .position(|(i, v)| *i == 2 && v["type"] == "answer_delta")
+        .unwrap();
     assert!(first_answer < first_delta_2, "no mixed deltas: {seen:?}");
     // The fake got the second question only after its first result.
     let entries = fake.entries();
@@ -327,7 +382,10 @@ fn a_router_turn_between_two_queued_asks_is_the_only_replay() {
     let third = &turns[1];
     assert!(third.contains("History:"), "{third}");
     assert!(third.contains("how do I extrude?"), "{third}");
-    assert!(!third.contains("zzq one"), "the first ask is in the live context: {third}");
+    assert!(
+        !third.contains("zzq one"),
+        "the first ask is in the live context: {third}"
+    );
 }
 
 #[test]
@@ -342,9 +400,15 @@ fn stop_on_a_queued_ask_removes_it_and_stop_on_the_running_turn_starts_the_next(
     let j1 = job(dispatch(&s, &claude_ask(1, "zzq one")));
     let j2 = job(dispatch(&s, &claude_ask(2, "zzq two")));
     let j3 = job(dispatch(&s, &claude_ask(3, "zzq three")));
-    let hs = vec![spawn_job(&s, j1, &tx), spawn_job(&s, j2, &tx), spawn_job(&s, j3, &tx)];
+    let hs = vec![
+        spawn_job(&s, j1, &tx),
+        spawn_job(&s, j2, &tx),
+        spawn_job(&s, j3, &tx),
+    ];
     let mut seen = Vec::new();
-    wait_for(&rx, &mut seen, |(i, v)| *i == 1 && v["type"] == "answer_delta");
+    wait_for(&rx, &mut seen, |(i, v)| {
+        *i == 1 && v["type"] == "answer_delta"
+    });
     let v = reply(dispatch(&s, r#"{"type":"stop","id":20,"ask":2}"#));
     assert_eq!(v["type"], "stopping");
     assert_eq!(v["found"], true);
@@ -360,7 +424,11 @@ fn stop_on_a_queued_ask_removes_it_and_stop_on_the_running_turn_starts_the_next(
     assert_eq!(final_of(&seen, 1)["stopped"], true);
     assert_eq!(final_of(&seen, 3)["source"], "llm");
     let turns = fake.claude_turns();
-    assert_eq!(turns.len(), 2, "the stopped queued ask never reached the fake");
+    assert_eq!(
+        turns.len(),
+        2,
+        "the stopped queued ask never reached the fake"
+    );
     assert!(!turns.iter().any(|t| t.contains("zzq two")));
 }
 
@@ -402,8 +470,13 @@ fn a_fifth_waiting_ask_is_session_busy_and_clear_answers_the_queue() {
     assert_eq!(busy["code"], "session_busy");
     assert!(busy["text"].as_str().unwrap().contains("still answering"));
     let mut seen = Vec::new();
-    wait_for(&rx, &mut seen, |(i, v)| *i == 1 && v["type"] == "answer_delta");
-    let v = reply(dispatch(&s, r#"{"type":"session_clear","id":30,"session":"s1"}"#));
+    wait_for(&rx, &mut seen, |(i, v)| {
+        *i == 1 && v["type"] == "answer_delta"
+    });
+    let v = reply(dispatch(
+        &s,
+        r#"{"type":"session_clear","id":30,"session":"s1"}"#,
+    ));
     assert_eq!(v["type"], "session_cleared");
     for id in 1..=5 {
         wait_for(&rx, &mut seen, |(i, v)| *i == id && v["type"] == "answer");
@@ -414,7 +487,10 @@ fn a_fifth_waiting_ask_is_session_busy_and_clear_answers_the_queue() {
     for id in 2..=5 {
         let a = final_of(&seen, id);
         assert_eq!(a["stopped"], true, "{a}");
-        assert!(a["reason"].as_str().unwrap().contains("context cleared"), "{a}");
+        assert!(
+            a["reason"].as_str().unwrap().contains("context cleared"),
+            "{a}"
+        );
     }
     assert_eq!(fake.claude_turns().len(), 1);
     // Clear emptied the memory: the late stopped turn was not stored.
@@ -441,7 +517,10 @@ fn an_ask_to_a_warming_session_is_queued_and_sent_after_the_handshake() {
     h.join().unwrap();
     assert!(seen.iter().any(|(_, v)| v["type"] == "queued"), "{seen:?}");
     assert_eq!(fake.calls("thread/start").len(), 1);
-    assert!(final_of(&seen, 1)["text"].as_str().unwrap().starts_with("Answer 1"));
+    assert!(final_of(&seen, 1)["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Answer 1"));
 }
 
 #[test]
@@ -457,13 +536,15 @@ fn the_idle_close_never_picks_a_session_with_a_queue_and_keeps_memory() {
     let j2 = job(dispatch(&s, &claude_ask(2, "zzq two")));
     let hs = [spawn_job(&s, j1, &tx), spawn_job(&s, j2, &tx)];
     let mut seen = Vec::new();
-    wait_for(&rx, &mut seen, |(i, v)| *i == 1 && v["type"] == "answer_delta");
+    wait_for(&rx, &mut seen, |(i, v)| {
+        *i == 1 && v["type"] == "answer_delta"
+    });
     assert_eq!(s.close_idle(Duration::ZERO), 0);
     wait_for(&rx, &mut seen, |(i, v)| *i == 2 && v["type"] == "answer");
     for h in hs {
         h.join().unwrap();
     }
-    assert_eq!(fake.argvs().len(), 1, "the busy process was not closed");
+    assert_eq!(fake.sessions().len(), 1, "the busy process was not closed");
     assert_eq!(s.close_idle(Duration::ZERO), 1);
     let list = sessions(&s);
     assert_eq!(list[0]["live"], false);
@@ -492,13 +573,20 @@ fn the_pool_limit_closes_the_longest_idle_process_and_keeps_its_memory() {
     run(&s, &claude_ask(1, "zzq one"));
     run(&s, &ask_line(2, "zzq two", "openai", "cli"));
     let list = sessions(&s);
-    let claude_session = list.iter().find(|x| x["backend"]["provider"] == "anthropic").unwrap();
+    let claude_session = list
+        .iter()
+        .find(|x| x["backend"]["provider"] == "anthropic")
+        .unwrap();
     assert_eq!(claude_session["live"], false);
     assert_eq!(claude_session["turns"], 1);
     run(&s, &claude_ask(3, "zzq three"));
     let turns = claude.claude_turns();
-    assert_eq!(claude.argvs().len(), 2);
-    assert!(turns[1].contains("History:") && turns[1].contains("zzq one"), "{}", turns[1]);
+    assert_eq!(claude.sessions().len(), 2);
+    assert!(
+        turns[1].contains("History:") && turns[1].contains("zzq one"),
+        "{}",
+        turns[1]
+    );
 }
 
 // -- The seen mark -----------------------------------------------------------
@@ -508,7 +596,10 @@ fn a_router_turn_then_a_cli_follow_up_sends_the_router_turn() {
     let fake = Fake::new("claude", &[]);
     let s = no_key();
     configure(&s, claude_cfg(&fake));
-    assert_eq!(reply(dispatch(&s, &claude_ask(1, "how do I extrude?")))["source"], "router");
+    assert_eq!(
+        reply(dispatch(&s, &claude_ask(1, "how do I extrude?")))["source"],
+        "router"
+    );
     run(&s, &claude_ask(2, "zzq follow"));
     let turn = &fake.claude_turns()[0];
     assert!(turn.starts_with("History:"), "{turn}");
@@ -530,9 +621,15 @@ fn an_idle_close_then_an_ask_replays_the_kept_turns() {
     assert_eq!(s.close_idle(Duration::ZERO), 1);
     run(&s, &claude_ask(3, "zzq three"));
     let turn = &fake.claude_turns()[2];
-    assert!(turn.contains("zzq one") && turn.contains("Answer 1 to: zzq one"), "{turn}");
+    assert!(
+        turn.contains("zzq one") && turn.contains("Answer 1 to: zzq one"),
+        "{turn}"
+    );
     assert!(turn.contains("zzq two"), "{turn}");
-    assert!(!turn.contains("highlight"), "stored turns hold no highlight line: {turn}");
+    assert!(
+        !turn.contains("highlight"),
+        "stored turns hold no highlight line: {turn}"
+    );
 }
 
 #[test]
@@ -546,7 +643,10 @@ fn a_crash_then_an_ask_replays_the_kept_turns() {
     run(&s, &claude_ask(3, "zzq three"));
     let turns = fake.claude_turns();
     let last = turns.last().unwrap();
-    assert!(last.contains("History:") && last.contains("zzq one"), "{last}");
+    assert!(
+        last.contains("History:") && last.contains("zzq one"),
+        "{last}"
+    );
     assert!(!last.contains("Question: zzq two\n"), "{last}");
 }
 
@@ -557,7 +657,10 @@ fn the_exec_fallback_sends_the_replay_with_each_question() {
     configure(&s, json!({"codex_path": fake.path, "openai_access": "cli"}));
     run(&s, &ask_line(1, "zzq one", "openai", "cli"));
     let a = answer(&run(&s, &ask_line(2, "zzq two", "openai", "cli")));
-    assert!(a["text"].as_str().unwrap().starts_with("Exec answer to: zzq two"));
+    assert!(a["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Exec answer to: zzq two"));
     let prompts: Vec<String> = fake
         .entries()
         .iter()
@@ -565,7 +668,10 @@ fn the_exec_fallback_sends_the_replay_with_each_question() {
         .collect();
     assert_eq!(prompts.len(), 2);
     assert!(prompts[1].contains("History:") && prompts[1].contains("zzq one"));
-    assert_eq!(sessions(&s)[0]["label"], "Codex (no streaming) · gpt-6-luna");
+    assert_eq!(
+        sessions(&s)[0]["label"],
+        "Codex (no streaming) · gpt-6-luna"
+    );
 }
 
 #[test]
@@ -574,11 +680,14 @@ fn clear_then_an_ask_sends_no_replay() {
     let s = no_key();
     configure(&s, claude_cfg(&fake));
     run(&s, &claude_ask(1, "zzq one"));
-    reply(dispatch(&s, r#"{"type":"session_clear","id":9,"session":"s1"}"#));
+    reply(dispatch(
+        &s,
+        r#"{"type":"session_clear","id":9,"session":"s1"}"#,
+    ));
     run(&s, &claude_ask(2, "zzq two"));
     let turns = fake.claude_turns();
     assert!(!turns.last().unwrap().contains("History:"));
-    assert!(fake.argvs().len() >= 2, "Clear starts a new process");
+    assert!(fake.sessions().len() >= 2, "Clear starts a new process");
 }
 
 #[test]
@@ -601,10 +710,12 @@ fn a_stopped_turn_is_stored_with_its_partial_text_and_is_seen() {
     let s = Arc::new(no_key());
     configure(&s, claude_cfg(&fake));
     let (tx, rx) = mpsc::channel();
-    let j1 = job(dispatch(&s, &claude_ask(1, "list every bevel option")));
+    let j1 = job(dispatch(&s, &claude_ask(1, "zzq list every option")));
     let h = spawn_job(&s, j1, &tx);
     let mut seen = Vec::new();
-    wait_for(&rx, &mut seen, |(i, v)| *i == 1 && v["type"] == "answer_delta");
+    wait_for(&rx, &mut seen, |(i, v)| {
+        *i == 1 && v["type"] == "answer_delta"
+    });
     reply(dispatch(&s, r#"{"type":"stop","id":20,"ask":1}"#));
     wait_for(&rx, &mut seen, |(i, v)| *i == 1 && v["type"] == "answer");
     h.join().unwrap();
@@ -619,7 +730,7 @@ fn a_stopped_turn_is_stored_with_its_partial_text_and_is_seen() {
     s.close_idle(Duration::ZERO);
     run(&s, &claude_ask(3, "zzq after"));
     let last = fake.claude_turns().last().unwrap().clone();
-    assert!(last.contains("list every bevel option"), "{last}");
+    assert!(last.contains("zzq list every option"), "{last}");
     assert!(last.contains("[stopped]"), "{last}");
 }
 
@@ -642,7 +753,7 @@ fn compact_cfg(fake: &Fake, extra: Value) -> Value {
 }
 
 fn long_question(n: u64) -> String {
-    format!("zzq{n} {}", "word ".repeat(120))
+    format!("zzq{n} {}", "word ".repeat(250))
 }
 
 #[test]
@@ -651,30 +762,46 @@ fn compaction_summarizes_in_a_second_context_and_the_next_ask_replays_it() {
     let s = no_key();
     configure(&s, compact_cfg(&fake, json!({})));
     let secret = "sk-ant-abcdefghijklmnopqrst";
-    run(&s, &claude_ask(1, &format!("{} my key is {secret}", long_question(1))));
+    run(
+        &s,
+        &claude_ask(1, &format!("{} my key is {secret}", long_question(1))),
+    );
     let a2 = answer(&run(&s, &claude_ask(2, &long_question(2))));
     let a = answer(&run(&s, &claude_ask(3, &long_question(3))));
     let memory = &a["memory"];
     assert!(
-        memory["compacted"].as_u64().unwrap() >= 1 || a2["memory"]["compacted"].as_u64().unwrap() >= 1,
+        memory["compacted"].as_u64().unwrap() >= 1
+            || a2["memory"]["compacted"].as_u64().unwrap() >= 1,
         "{a}"
     );
     let list = sessions(&s);
     assert!(list[0]["compacted"].as_u64().unwrap() >= 1, "{list:?}");
     assert!(list[0]["turns"].as_u64().unwrap() <= 2);
     let entries = fake.entries();
-    let summaries: Vec<&Value> = entries.iter().filter(|e| e.get("summary_stdin").is_some()).collect();
+    let summaries: Vec<&Value> = entries
+        .iter()
+        .filter(|e| e.get("summary_stdin").is_some())
+        .collect();
     assert!(!summaries.is_empty());
-    assert!(!summaries.iter().any(|e| e.to_string().contains(secret)), "no secret in a summary");
+    assert!(
+        !summaries.iter().any(|e| e.to_string().contains(secret)),
+        "no secret in a summary"
+    );
     run(&s, &claude_ask(4, "zzq after"));
     let turns = fake.claude_turns();
     let last = turns.last().unwrap();
     assert!(last.contains("Memory: SUMMARY"), "{last}");
     for turn in &turns {
         assert!(!turn.contains(secret), "no secret in a stdin line");
-        assert!(!turn.contains("Summarize"), "the summary prompt never reaches the session");
+        assert!(
+            !turn.contains("Summarize"),
+            "the summary prompt never reaches the session"
+        );
     }
-    assert!(memory["summary_tokens"].as_u64().unwrap() <= 400 || a2["memory"]["summary_tokens"].as_u64().unwrap() <= 400);
+    assert!(
+        memory["summary_tokens"].as_u64().unwrap() <= 400
+            || a2["memory"]["summary_tokens"].as_u64().unwrap() <= 400
+    );
     assert!(!format!("{s:?}").contains("zzq1"), "no turn text in Debug");
     assert!(!format!("{s:?}").contains(secret));
 }
@@ -683,7 +810,10 @@ fn compaction_summarizes_in_a_second_context_and_the_next_ask_replays_it() {
 fn a_summary_time_out_uses_the_extractive_summary() {
     let fake = Fake::new("claude", &["--mode", "no_exit"]);
     let s = no_key();
-    configure(&s, compact_cfg(&fake, json!({"limits_ms": {"summary": 400}})));
+    configure(
+        &s,
+        compact_cfg(&fake, json!({"limits_ms": {"summary": 400}})),
+    );
     for n in 1..=3 {
         run(&s, &claude_ask(n, &long_question(n)));
     }
@@ -709,11 +839,20 @@ fn an_ask_during_compaction_is_answered_at_once_from_the_old_context() {
     assert_eq!(state, "compacting");
     let started = Instant::now();
     let a3 = answer(&run(&s, &claude_ask(3, "zzq during")));
-    assert!(started.elapsed() < Duration::from_secs(2), "answered at once");
-    assert!(a3["text"].as_str().unwrap().starts_with("Answer 3"), "the old context: {a3}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "answered at once"
+    );
+    assert!(
+        a3["text"].as_str().unwrap().starts_with("Answer 3"),
+        "the old context: {a3}"
+    );
     h2.join().unwrap();
     run(&s, &claude_ask(4, "zzq after"));
     let last = fake.claude_turns().last().unwrap().clone();
     assert!(last.contains("Memory: SUMMARY"), "{last}");
-    assert!(last.contains("zzq during"), "turns stored since the start stay: {last}");
+    assert!(
+        last.contains("zzq during"),
+        "turns stored since the start stay: {last}"
+    );
 }
