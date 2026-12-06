@@ -568,9 +568,12 @@ def ux_checks():
         p = _prefs()
         p.provider = "anthropic"
         p.model_anthropic = "claude-sonnet-5-5"
+        # Explicit API access: with Auto, a signed-in Claude Code would answer.
+        p.anthropic_access = "API"
         try:
             answer = _without_keys(lambda: ask("write me a haiku about blender"))
         finally:
+            p.anthropic_access = "AUTO"
             p.provider = "xai"
         expect(answer["role"] == "error", "role {!r}".format(answer["role"]))
         expect("ANTHROPIC_API_KEY" in answer["text"], "text {!r}".format(answer["text"]))
@@ -721,6 +724,7 @@ def sessions_checks():
 
     @check("sessions 3: an open question streams deltas, then the answer")
     def _():
+        ops.STATE.messages.clear()  # The panel keeps 12 messages; count from empty.
         deltas = []
         handle = ops._handle
 
@@ -742,6 +746,7 @@ def sessions_checks():
 
     @check("sessions 4: a router answer, then a follow-up reaches the CLI with the replay")
     def _():
+        ops.STATE.messages.clear()
         ask(ROUTER_QUESTION)
         answer = ask("and how do I undo that?", timeout_s=30)
         expect(answer["role"] == "copilot", "answer {}".format(answer))
