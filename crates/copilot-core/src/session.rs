@@ -123,7 +123,8 @@ impl Session {
                         answer: hit.text.clone(),
                     },
                 );
-                let mut response = router_response(id, hit.text, hit.highlight, started);
+                let mut response =
+                    router_response(id, hit.intent_id, hit.text, hit.highlight, started);
                 if let Response::Answer(answer) = &mut response {
                     answer.memory = Some(state.memory_info());
                 }

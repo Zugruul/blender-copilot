@@ -181,6 +181,9 @@ pub struct Answer {
     /// The guide this answer starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide: Option<GuideInfo>,
+    /// The router intent, for router answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
 }
 
 /// The state of the active guide after a guide request.
@@ -361,6 +364,7 @@ pub fn llm_response(id: u64, result: Result<LlmAnswer, CoreError>, latency_ms: f
                 },
                 memory: None,
                 guide: None,
+                intent: None,
             })
         }
         Err(error) => error_response(Some(id), &error, latency_ms),
@@ -368,7 +372,13 @@ pub fn llm_response(id: u64, result: Result<LlmAnswer, CoreError>, latency_ms: f
 }
 
 /// A router answer line.
-pub fn router_response(id: u64, text: String, highlight: Highlight, started: Instant) -> Response {
+pub fn router_response(
+    id: u64,
+    intent: &str,
+    text: String,
+    highlight: Highlight,
+    started: Instant,
+) -> Response {
     Response::Answer(Answer {
         v: PROTOCOL_VERSION,
         id: Some(id),
@@ -383,6 +393,7 @@ pub fn router_response(id: u64, text: String, highlight: Highlight, started: Ins
         },
         memory: None,
         guide: None,
+        intent: Some(intent.to_string()),
     })
 }
 
@@ -402,6 +413,7 @@ pub fn error_response(id: Option<u64>, error: &CoreError, latency_ms: f64) -> Re
         },
         memory: None,
         guide: None,
+        intent: None,
     })
 }
 
