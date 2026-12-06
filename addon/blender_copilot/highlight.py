@@ -18,7 +18,7 @@ from bpy_extras.view3d_utils import location_3d_to_region_2d
 from gpu_extras.batch import batch_for_shader
 
 from . import prefs
-from .highlight_target import CLEAR_AFTER_S, plan_highlight
+from .highlight_target import CLEAR_AFTER_S, ends_highlight, plan_highlight
 from .overlay_geom import label_box, pulse, rect_outline, ring_points, scaled
 
 COLOR = (1.0, 0.62, 0.1, 1.0)
@@ -27,6 +27,7 @@ RING_RADIUS_PX = 28
 LABEL_SIZE = 28
 LINE_WIDTH_PX = 3.0
 PULSE_INTERVAL_S = 1 / 30
+WATCH_INTERVAL_S = 0.5
 
 SPACES = {
     "VIEW_3D": "SpaceView3D",
@@ -46,6 +47,7 @@ class _State:
     started = 0.0
     handles = []  # (space class, handle, region type)
     hover_area = None  # as_pointer() of the area "Ask here" came from
+    newest_op = None  # the newest wm.operators entry when the highlight began
 
 
 STATE = _State()
@@ -223,6 +225,35 @@ def _pulse_tick():
     return PULSE_INTERVAL_S
 
 
+def _newest_operator():
+    """(pointer, bl_idname) of the newest wm.operators entry, or None.
+
+    Each read of wm.operators gives new Python objects, so the pointer, not
+    the object, tells a new run apart.
+    """
+    operators = list(getattr(bpy.context.window_manager, "operators", None) or ())
+    if not operators:
+        return None
+    newest = operators[-1]
+    return (newest.as_pointer(), len(operators)), getattr(newest, "bl_idname", "")
+
+
+def _watch_tick():
+    """Timer: ends the highlight when a new editing operator ran (F6)."""
+    if not _active():
+        return None
+    try:
+        newest = _newest_operator()
+        if newest is not None and newest[0] != (STATE.newest_op or (None,))[0]:
+            STATE.newest_op = newest
+            if ends_highlight(newest[1]):
+                clear()
+                return None
+    except Exception as exc:  # A timer callback must not raise.
+        print("blender_copilot: highlight watch error: {}".format(exc))
+    return WATCH_INTERVAL_S
+
+
 def _expire():
     # A timer callback must not raise: Blender would drop it silently.
     try:
@@ -233,7 +264,8 @@ def _expire():
 
 
 def apply(highlight):
-    """Shows a highlight from a reply for CLEAR_AFTER_S seconds."""
+    """Shows a highlight from a reply until an editing operator runs, the next
+    answer comes, or CLEAR_AFTER_S seconds pass."""
     clear()
     plan = plan_highlight(highlight)
     if plan["status"] is None:
@@ -252,6 +284,8 @@ def apply(highlight):
             _add_handler(space_name, _draw_hover_area, "WINDOW")
     _set_status(plan["status"])
     bpy.app.timers.register(_expire, first_interval=CLEAR_AFTER_S)
+    STATE.newest_op = _newest_operator()
+    bpy.app.timers.register(_watch_tick, first_interval=WATCH_INTERVAL_S)
     if prefs.pulse_enabled(bpy.context):
         bpy.app.timers.register(_pulse_tick, first_interval=PULSE_INTERVAL_S)
     _redraw()
@@ -259,7 +293,7 @@ def apply(highlight):
 
 def clear():
     """Removes every draw handler, the timers and the status hint."""
-    for timer in (_expire, _pulse_tick):
+    for timer in (_expire, _pulse_tick, _watch_tick):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     for space, handle, region_type in STATE.handles:

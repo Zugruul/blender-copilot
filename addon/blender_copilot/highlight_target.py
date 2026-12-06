@@ -2,7 +2,21 @@
 
 import textwrap
 
-CLEAR_AFTER_S = 8.0
+CLEAR_AFTER_S = 30.0
+
+# Operators that prepare a step (select, look, change mode, open a menu):
+# they keep the highlight. Any other operator ends it (finding F6).
+KEEP_PREFIXES = (
+    "VIEW3D_OT_select", "MESH_OT_select", "OBJECT_OT_select", "VIEW3D_OT_view",
+    "VIEW3D_OT_zoom", "VIEW3D_OT_rotate", "VIEW3D_OT_move", "VIEW3D_OT_toggle",
+    "VIEW3D_OT_localview", "OBJECT_OT_mode_set", "OBJECT_OT_editmode_toggle", "WM_OT_",
+    "SCREEN_OT_", "MESH_OT_hide", "MESH_OT_reveal",
+)
+
+
+def ends_highlight(op_id):
+    """True when an operator run means the learner did the step."""
+    return bool(op_id) and not op_id.startswith(KEEP_PREFIXES)
 
 # Panel label text: the average character width and the room taken by the
 # box border, padding and the first line's icon, in pixels at scale 1.0.
