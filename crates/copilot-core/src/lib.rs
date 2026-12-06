@@ -15,6 +15,7 @@
 pub mod accounting;
 pub mod context;
 pub mod error;
+pub mod guide;
 pub mod highlight;
 pub mod llm;
 pub mod memory;

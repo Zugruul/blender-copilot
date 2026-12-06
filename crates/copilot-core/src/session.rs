@@ -15,10 +15,12 @@ use std::time::Instant;
 
 use crate::context::ContextSnapshot;
 use crate::error::CoreError;
+use crate::guide::{from_llm, recipe, ActiveGuide, Guide};
 use crate::llm::{KeySource, LlmAnswer};
 use crate::memory::{Conversation, Turn, TOKEN_BUDGET};
 use crate::protocol::{
-    llm_response, router_response, Dispatch, GuideStep, LlmJob, MemoryInfo, Response, Source,
+    llm_response, router_response, Dispatch, GuideInfo, GuideStep, LlmJob, MemoryInfo, Response,
+    Source,
 };
 use crate::router::Router;
 
@@ -52,6 +54,12 @@ struct State {
     memory: Conversation,
     epoch: u64,
     ask_seq: u64,
+    /// The `ask_seq` of the active guide, or the highest `ask_seq`
+    /// dispatched at the last cancel or reset. An LLM guide installs only
+    /// with a higher `ask_seq`.
+    installed_seq: u64,
+    guide: Option<ActiveGuide>,
+    guides_started: u64,
 }
 
 impl State {
@@ -61,6 +69,27 @@ impl State {
             tokens: self.memory.tokens(),
             budget: TOKEN_BUDGET,
         }
+    }
+
+    /// Starts `guide` for the ask `seq`; returns what the answer carries.
+    fn install(&mut self, guide: Guide, seq: u64, context: &ContextSnapshot) -> GuideInfo {
+        self.guides_started += 1;
+        let active = ActiveGuide::start(format!("g{}", self.guides_started), guide, context);
+        let info = active.info();
+        self.guide = Some(active);
+        self.installed_seq = seq;
+        info
+    }
+
+    /// The active guide when its id is `id`.
+    fn guide_named(&mut self, id: &str) -> Option<&mut ActiveGuide> {
+        self.guide.as_mut().filter(|g| g.id() == id)
+    }
+
+    /// Ends the active guide; guides asked before now cannot install.
+    fn drop_guide(&mut self) {
+        self.guide = None;
+        self.installed_seq = self.ask_seq;
     }
 }
 
@@ -79,6 +108,8 @@ impl fmt::Debug for Session {
             .field("memory", &state.memory)
             .field("epoch", &state.epoch)
             .field("ask_seq", &state.ask_seq)
+            .field("installed_seq", &state.installed_seq)
+            .field("guide", &state.guide.as_ref().map(ActiveGuide::id))
             .finish_non_exhaustive()
     }
 }
@@ -102,7 +133,8 @@ impl Session {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Handles an ask: a router answer at once, or an LLM job.
+    /// Handles an ask: a router answer at once (with a guide for a recipe
+    /// intent), or an LLM job.
     pub fn ask(
         &self,
         id: u64,
@@ -116,17 +148,23 @@ impl Session {
         let follow_up = !state.memory.is_empty() && is_follow_up(&question) && self.keys.has_key();
         if !follow_up {
             if let Some(hit) = self.router.route(&question, &context) {
+                let guide = recipe(hit.intent_id).map(|g| state.install(g, seq, &context));
+                let remembered = match &state.guide {
+                    Some(active) if guide.is_some() => active.memory_text(),
+                    _ => hit.text.clone(),
+                };
                 state.memory.insert(
                     seq,
                     Turn {
                         question: question.clone(),
-                        answer: hit.text.clone(),
+                        answer: remembered,
                     },
                 );
                 let mut response =
                     router_response(id, hit.intent_id, hit.text, hit.highlight, started);
                 if let Response::Answer(answer) = &mut response {
                     answer.memory = Some(state.memory_info());
+                    answer.guide = guide;
                 }
                 return Dispatch::Reply(response);
             }
@@ -141,24 +179,42 @@ impl Session {
         })
     }
 
-    /// Builds the answer line of a finished LLM job. The turn is stored only
-    /// when no reset came in between.
+    /// Builds the answer line of a finished LLM job.
+    ///
+    /// The turn is stored only when no reset came in between. A guide in
+    /// the reply installs only when, in addition, no newer guide, cancel or
+    /// reset came after the ask; else the text is shown without the guide.
     pub fn finish_llm(
         &self,
         job: LlmJob,
         result: Result<LlmAnswer, CoreError>,
         latency_ms: f64,
     ) -> Response {
+        let steps = result.as_ref().ok().and_then(|a| a.steps.clone());
         let mut response = llm_response(job.id, result, latency_ms);
         if let Response::Answer(answer) = &mut response {
             if answer.source == Source::Llm {
                 let mut state = self.lock();
-                if job.epoch == state.epoch {
+                let current = job.epoch == state.epoch;
+                let guide = steps
+                    .as_deref()
+                    .and_then(|steps| from_llm(&job.question, steps, &job.context))
+                    .filter(|_| current && job.ask_seq > state.installed_seq);
+                if let Some(guide) = guide {
+                    answer.guide = Some(state.install(guide, job.ask_seq, &job.context));
+                }
+                if current {
+                    let remembered = match (&answer.guide, &state.guide) {
+                        (Some(_), Some(active)) => {
+                            format!("{}\n{}", answer.text, active.memory_text())
+                        }
+                        _ => answer.text.clone(),
+                    };
                     state.memory.insert(
                         job.ask_seq,
                         Turn {
                             question: job.question,
-                            answer: answer.text.clone(),
+                            answer: remembered,
                         },
                     );
                 }
@@ -173,21 +229,54 @@ impl Session {
         let mut state = self.lock();
         state.epoch += 1;
         state.memory.clear();
+        state.drop_guide();
     }
 
-    /// A progress snapshot for guide `guide`.
-    pub fn progress(&self, id: u64, guide: &str, _context: &ContextSnapshot) -> GuideStep {
-        stale(id, guide)
+    /// A progress snapshot for guide `guide`: checks the current step.
+    pub fn progress(&self, id: u64, guide: &str, context: &ContextSnapshot) -> GuideStep {
+        let mut state = self.lock();
+        let Some(active) = state.guide_named(guide) else {
+            return stale(id, guide);
+        };
+        let done = active.progress(context);
+        let reply = step_reply(id, active, done, false);
+        if done {
+            state.guide = None;
+        }
+        reply
     }
 
     /// Back or Next to step `step` of guide `guide`.
-    pub fn goto(&self, id: u64, guide: &str, _step: u32, _context: &ContextSnapshot) -> GuideStep {
-        stale(id, guide)
+    pub fn goto(&self, id: u64, guide: &str, step: u32, context: &ContextSnapshot) -> GuideStep {
+        let mut state = self.lock();
+        let Some(active) = state.guide_named(guide) else {
+            return stale(id, guide);
+        };
+        active.goto(step, context);
+        step_reply(id, active, false, false)
     }
 
     /// Stops guide `guide`.
     pub fn cancel(&self, id: u64, guide: &str) -> GuideStep {
-        stale(id, guide)
+        let mut state = self.lock();
+        let Some(active) = state.guide_named(guide) else {
+            return stale(id, guide);
+        };
+        let reply = step_reply(id, active, true, true);
+        state.drop_guide();
+        reply
+    }
+}
+
+fn step_reply(id: u64, active: &ActiveGuide, done: bool, cancelled: bool) -> GuideStep {
+    GuideStep {
+        id,
+        guide: active.id().to_string(),
+        step: active.step(),
+        total: active.total(),
+        done,
+        cancelled,
+        stale: false,
     }
 }
 
