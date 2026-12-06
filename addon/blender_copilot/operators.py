@@ -293,8 +293,14 @@ def _handle_session(request, reply):
         STATE.sessions = list(reply.get("sessions") or [])
         _sync_drop_down()
     elif kind == "status":
-        # configure checks the CLIs and sends the status line first.
-        STATE.status = reply
+        # configure checks the CLIs and sends this status line first. Its
+        # voice part uses the default voice settings, so only the CLI, access
+        # and key parts are taken; the voice part stays from the last real
+        # status reply (none yet: "checking…").
+        status = dict(STATE.status or {})
+        status.update({k: reply[k] for k in ("type", "providers", "cli", "access")
+                       if k in reply})
+        STATE.status = status
     elif kind in ("session_cleared", "session_closed"):
         _refresh_sessions()
     elif kind == "cli_check":
