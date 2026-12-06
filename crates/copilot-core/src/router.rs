@@ -966,7 +966,8 @@ impl Router {
 /// Words that say nothing about the action; [`Router::suggest`] skips them.
 const VAGUE_WORDS: &[&str] = &[
     "how", "do", "i", "can", "you", "what", "is", "it", "this", "that", "with", "my", "get", "to",
-    "of", "on", "in", "at", "for", "and", "or", "me", "make", "want", "please", "where",
+    "of", "on", "in", "at", "for", "and", "or", "me", "make", "want", "please", "where", "blender",
+    "about",
 ];
 
 /// The most intents [`Router::suggest`] names.
