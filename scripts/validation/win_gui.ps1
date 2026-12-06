@@ -12,6 +12,7 @@
   win_gui.ps1 screen <out.png>              screenshot of the whole screen
   win_gui.ps1 click <x> <y> [left|right|double]
   win_gui.ps1 move <x> <y>
+  win_gui.ps1 drag <x1,y1> <x2,y2>        left-button drag, for a box select
   win_gui.ps1 keys <SendKeys string>        for example "{TAB}" or "^a"
   win_gui.ps1 type <text>                   types the text literally
   win_gui.ps1 focus                         brings the Blender window to the front
@@ -99,6 +100,17 @@ switch ($Command) {
     if ($C -eq 'right') { $down = 0x8; $up = 0x10 }
     Mouse $down; Start-Sleep -Milliseconds 60; Mouse $up
     if ($C -eq 'double') { Start-Sleep -Milliseconds 80; Mouse $down; Start-Sleep -Milliseconds 60; Mouse $up }
+  }
+  'drag' {
+    $p1 = $A.Split(','); $p2 = $B.Split(',')
+    [void][U32]::SetCursorPos([int]$p1[0], [int]$p1[1]); Start-Sleep -Milliseconds 150
+    Mouse 0x2
+    for ($i = 1; $i -le 10; $i++) {
+      $x = [int]$p1[0] + ([int]$p2[0] - [int]$p1[0]) * $i / 10
+      $y = [int]$p1[1] + ([int]$p2[1] - [int]$p1[1]) * $i / 10
+      [void][U32]::SetCursorPos([int]$x, [int]$y); Start-Sleep -Milliseconds 40
+    }
+    Mouse 0x4
   }
   'keys' { [System.Windows.Forms.SendKeys]::SendWait($A) }
   'type' {
