@@ -5,9 +5,10 @@
 .DESCRIPTION
   Validation helper only. Blender gets its own user folder (BLENDER_USER_RESOURCES,
   BLENDER_USER_SCRIPTS, BLENDER_USER_CONFIG under -UserDir), so the real
-  Blender config of this Windows user is never read or changed. XAI_API_KEY,
-  ANTHROPIC_API_KEY and OPENAI_API_KEY are removed from the Blender process, so
-  no API key can reach the core. -VoiceDir sets BLENDER_COPILOT_VOICE_DIR.
+  Blender config of this Windows user is never read or changed. The key and
+  endpoint variables that the core knows (crates/copilot-core/src/backend/mod.rs,
+  SECRET_VARS and SUBSCRIPTION_ENV_DENY) are removed from the Blender process,
+  so none of them reaches the core. -VoiceDir sets BLENDER_COPILOT_VOICE_DIR.
   -Python gives a script to `blender --python`.
 
   start_blender.ps1 -Blender <blender.exe> -UserDir <folder> [-Fresh] [-VoiceDir <folder>] [-Python <script>]
@@ -33,13 +34,17 @@ New-Item -ItemType Directory -Force -Path "$UserDir\scripts", "$UserDir\config" 
 $env:BLENDER_USER_RESOURCES = $UserDir
 $env:BLENDER_USER_SCRIPTS = "$UserDir\scripts"
 $env:BLENDER_USER_CONFIG = "$UserDir\config"
-foreach ($key in 'XAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY') {
+$keyVars = 'XAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+  'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL'
+foreach ($key in $keyVars) {
   Remove-Item "Env:$key" -ErrorAction SilentlyContinue
 }
 if ($VoiceDir) { $env:BLENDER_COPILOT_VOICE_DIR = $VoiceDir }
 
 $blenderArgs = @()
-if ($Python) { $blenderArgs = @('--python', $Python) }
+# Start-Process joins -ArgumentList with spaces and does not quote: quote the path.
+if ($Python) { $blenderArgs = @('--python', "`"$Python`"") }
 if ($blenderArgs.Count -gt 0) {
   $p = Start-Process -FilePath $Blender -ArgumentList $blenderArgs -WindowStyle Maximized -PassThru
 } else {
