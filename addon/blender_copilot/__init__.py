@@ -32,6 +32,8 @@ def register():
         description="Ask how to do something in Blender",
         default="",
     )
+    operators.register_keymap()
+    operators.register_menu()
 
 
 def unregister():
