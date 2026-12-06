@@ -116,7 +116,7 @@ class CoreClientTest(unittest.TestCase):
 
     def test_default_reply_timeout_is_25_s(self):
         self.assertEqual(core_client.REPLY_TIMEOUT_S, 25.0)
-        self.assertEqual(core_client.PROTOCOL_VERSION, 1)
+        self.assertEqual(core_client.PROTOCOL_VERSION, 2)
 
     def test_thinking_time_is_measured_from_the_request(self):
         now = [100.0]
@@ -125,6 +125,53 @@ class CoreClientTest(unittest.TestCase):
         now[0] = 101.25
         self.assertAlmostEqual(client.elapsed(request_id), 1.25)
         self.assertIsNone(client.elapsed(request_id + 1000))
+
+    def test_ask_sends_a_v2_line(self):
+        client = self.make("echo")
+        request_id = client.ask("one", {"mode": "OBJECT"})
+        reply = wait_events(client, 1)[0]["reply"]
+        self.assertEqual(reply["request"],
+                         {"v": 2, "id": request_id, "type": "ask", "question": "one",
+                          "context": {"mode": "OBJECT"}})
+
+    def test_reset_sends_reset_and_gets_reset_done(self):
+        client = self.make("echo")
+        request_id = client.reset()
+        events = wait_events(client, 1)
+        self.assertEqual(events[0]["id"], request_id)
+        self.assertEqual(events[0]["reply"]["type"], "reset_done")
+        self.assertEqual(events[0]["reply"]["request"], {"type": "reset", "id": request_id})
+
+    def test_drop_pending_hides_late_replies(self):
+        client = self.make("delayed")
+        client.ask("slow", {})
+        self.assertTrue(client.pending())
+        client.drop_pending()
+        self.assertEqual(client.pending(), {})
+        self.assertEqual(wait_events(client, 1, timeout=1.0), [])
+
+    def test_reset_drops_pending_asks(self):
+        client = self.make("delayed")
+        client.ask("slow", {})
+        reset_id = client.reset()
+        events = wait_events(client, 2, timeout=1.0)
+        self.assertEqual([e["id"] for e in events], [reset_id])
+
+    def test_guide_requests(self):
+        client = self.make("echo")
+        p = client.progress("g1", {"mode": "EDIT_MESH"})
+        g = client.goto_step("g1", 2, {"mode": "OBJECT"})
+        c = client.cancel_guide("g1")
+        events = {e["id"]: e["reply"] for e in wait_events(client, 3)}
+        self.assertEqual(events[p]["request"],
+                         {"type": "progress", "id": p, "guide": "g1",
+                          "context": {"mode": "EDIT_MESH"}})
+        self.assertEqual(events[g]["request"],
+                         {"type": "guide_goto", "id": g, "guide": "g1", "step": 2,
+                          "context": {"mode": "OBJECT"}})
+        self.assertEqual(events[c]["request"],
+                         {"type": "guide_cancel", "id": c, "guide": "g1"})
+        self.assertTrue(all(r["type"] == "guide_step" for r in events.values()))
 
     def test_stop_ends_the_process(self):
         client = self.make("silent")
