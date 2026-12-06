@@ -549,6 +549,10 @@ fn a_codex_crash_respawns_with_a_new_context() {
     let mut s = codex(&fake, "gpt-6-luna");
     assert!(send(&mut s, "one").0.is_err());
     assert!(s.context_is_new());
+    // The next turn starts a new app-server (the fake crashes again).
+    assert!(send(&mut s, "two").0.is_err());
+    let servers = fake.argvs().iter().filter(|a| a[0] == "app-server").count();
+    assert_eq!(servers, 2);
 }
 
 #[test]
@@ -785,6 +789,30 @@ fn stderr_is_kept_short_and_masked() {
     let tail = p.stderr_tail();
     assert!(tail.contains("failed"), "{tail}");
     assert!(!tail.contains("abcdefghijklmnop"), "{tail}");
+}
+
+#[test]
+fn stderr_keeps_at_most_4_kib() {
+    let mut p = LineProcess::spawn(
+        Path::new("python3"),
+        &[
+            "-c".to_string(),
+            "import sys\nfor i in range(400): sys.stderr.write('line %04d xxxxxxxxxx\\n' % i)\n"
+                .to_string(),
+        ],
+        None,
+        &[],
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while p.is_alive() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(100));
+    let tail = p.stderr_tail();
+    assert!(tail.len() <= 4096, "{}", tail.len());
+    assert!(tail.ends_with("line 0399 xxxxxxxxxx\n"), "{tail}");
+    assert!(!tail.contains("line 0000"), "{tail}");
 }
 
 #[test]
