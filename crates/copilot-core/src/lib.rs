@@ -2,7 +2,8 @@
 //!
 //! The crate holds everything that does not need Blender: the context model
 //! ([`context`]), the System 1 keyword router ([`router`]), the highlight
-//! contract ([`highlight`]), the xAI LLM client ([`llm`]), latency and cost
+//! contract ([`highlight`]), the LLM facade ([`llm`]) over the
+//! xAI, Anthropic and OpenAI clients ([`provider`]), latency and cost
 //! accounting ([`accounting`]) and the JSON-lines protocol to the Blender
 //! addon ([`protocol`]).
 //!
@@ -20,5 +21,6 @@ pub mod highlight;
 pub mod llm;
 pub mod memory;
 pub mod protocol;
+pub mod provider;
 pub mod router;
 pub mod session;

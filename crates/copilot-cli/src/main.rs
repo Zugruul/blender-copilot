@@ -62,7 +62,7 @@ fn serve() -> ExitCode {
                 let out = Arc::clone(&out);
                 workers.push(thread::spawn(move || {
                     let started = Instant::now();
-                    let result = client.ask_with_history(&job.question, &job.context, &job.history);
+                    let result = client.ask(&job.choice, &job.question, &job.context, &job.history);
                     let response = session.finish_llm(job, result, elapsed_ms(started));
                     // The addon may be gone; nothing to do then.
                     let _ = write_line(&out, &response);
@@ -90,7 +90,7 @@ fn ask(question: &str) -> ExitCode {
         Dispatch::Reply(response) => response,
         Dispatch::Llm(job) => {
             let started = Instant::now();
-            let result = LlmClient::from_env().ask(&job.question, &job.context);
+            let result = LlmClient::from_env().ask(&job.choice, &job.question, &job.context, &[]);
             llm_response(job.id, result, elapsed_ms(started))
         }
     };

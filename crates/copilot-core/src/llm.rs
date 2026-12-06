@@ -1,28 +1,37 @@
-//! The LLM fallback: a client for the xAI Responses API.
+//! The LLM fallback: one facade over the providers of [`crate::provider`].
 //!
-//! The API key comes only from the environment variable `XAI_API_KEY`, read at
-//! call time. It is never stored in the client, never logged and never put
-//! into the request body. Requests send `"store": false`.
+//! [`LlmClient`] builds a provider-neutral request (system prompt, the
+//! conversation, the question with the compact context JSON), sends it to
+//! the chosen provider, splits the highlight line off the reply and prices
+//! the tokens. Keys come only from the environment of the core process:
+//! `XAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, read at call time.
+//! They are never stored, logged or put into a request body.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::accounting::{cost_usd, TokenCounts};
 use crate::context::ContextSnapshot;
 use crate::error::CoreError;
 use crate::highlight::Highlight;
 use crate::memory::Turn;
+use crate::provider::anthropic::AnthropicClient;
+use crate::provider::responses::{self, ResponsesClient};
+use crate::provider::{ChatMessage, ChatRequest, LlmProvider, ProviderId, Role};
 
 /// The xAI Responses API endpoint.
-pub const XAI_RESPONSES_URL: &str = "https://api.x.ai/v1/responses";
+pub const XAI_RESPONSES_URL: &str = responses::XAI_URL;
 
-/// The model used when `BLENDER_COPILOT_MODEL` is not set.
+/// The xAI default model.
 pub const DEFAULT_MODEL: &str = "grok-4.3";
 
-/// The timeout of one xAI call.
+/// The most characters of a model id in a request.
+pub const MAX_MODEL_CHARS: usize = 64;
+
+/// The timeout of one LLM call. The addon waits 25 s for a reply.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 const SYSTEM_PROMPT: &str = "You are a Blender 4.x tutor for a beginner. Answer in short \
@@ -53,21 +62,27 @@ pub struct HttpReply {
     pub body: String,
 }
 
-/// Sends one JSON POST request. Tests use a fake; [`XaiTransport`] is real.
+/// Sends one JSON POST request. Tests use a fake; [`HttpTransport`] is real.
 pub trait Transport: Send + Sync {
-    /// Posts `body` to `url` with `Authorization: Bearer <api_key>`.
+    /// Posts `body` to `url` with `Content-Type: application/json` and the
+    /// given headers (the key header among them).
     ///
     /// A non-success status is an `Ok` reply; only transport failures are
     /// errors ([`CoreError::Timeout`], [`CoreError::Network`]).
-    fn post_json(&self, url: &str, api_key: &str, body: &str) -> Result<HttpReply, CoreError>;
+    fn post_json(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &str,
+    ) -> Result<HttpReply, CoreError>;
 }
 
-/// The real HTTPS transport (ureq with rustls), with a 20 s timeout.
-pub struct XaiTransport {
+/// The real HTTPS transport (ureq with rustls), with a [`TIMEOUT`].
+pub struct HttpTransport {
     agent: ureq::Agent,
 }
 
-impl XaiTransport {
+impl HttpTransport {
     /// Creates the transport.
     pub fn new() -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -75,31 +90,37 @@ impl XaiTransport {
             .http_status_as_error(false)
             .build()
             .into();
-        XaiTransport { agent }
+        HttpTransport { agent }
     }
 }
 
-impl Default for XaiTransport {
+impl Default for HttpTransport {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl fmt::Debug for XaiTransport {
+impl fmt::Debug for HttpTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("XaiTransport").finish_non_exhaustive()
+        f.debug_struct("HttpTransport").finish_non_exhaustive()
     }
 }
 
-impl Transport for XaiTransport {
-    fn post_json(&self, url: &str, api_key: &str, body: &str) -> Result<HttpReply, CoreError> {
-        let result = self
+impl Transport for HttpTransport {
+    fn post_json(
+        &self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &str,
+    ) -> Result<HttpReply, CoreError> {
+        let mut request = self
             .agent
             .post(url)
-            .header("Authorization", &format!("Bearer {api_key}"))
-            .header("Content-Type", "application/json")
-            .send(body);
-        let mut response = result.map_err(map_ureq_error)?;
+            .header("Content-Type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
+        let mut response = request.send(body).map_err(map_ureq_error)?;
         let status = response.status().as_u16();
         let text = response
             .body_mut()
@@ -112,31 +133,38 @@ impl Transport for XaiTransport {
 fn map_ureq_error(error: ureq::Error) -> CoreError {
     match error {
         ureq::Error::Timeout(_) => CoreError::Timeout,
-        ureq::Error::StatusCode(status) => CoreError::Http { status },
         ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => CoreError::Timeout,
+        // ureq's own errors name the host, never a header value.
         other => CoreError::Network(other.to_string()),
     }
 }
 
-/// Where the client gets the API key.
+/// Where the clients get the API keys.
 #[derive(Clone)]
 pub enum KeySource {
-    /// The environment variable `XAI_API_KEY`, read at each call.
+    /// The environment variable of each provider, read at each call.
     Env,
-    /// A fixed value, for tests.
+    /// One fixed value for every provider, for tests.
     Fixed(Option<String>),
+    /// Fixed values for some providers only, for tests.
+    Only(Vec<(ProviderId, String)>),
 }
 
 impl KeySource {
-    /// `true` when a non-empty key is set. The value is not kept.
-    pub fn has_key(&self) -> bool {
-        self.key().is_some()
+    /// `true` when a non-empty key is set for `provider`. The value is not kept.
+    pub fn has_key(&self, provider: ProviderId) -> bool {
+        self.key(provider).is_some()
     }
 
-    fn key(&self) -> Option<String> {
+    /// The key of `provider`, if set and not blank.
+    pub(crate) fn key(&self, provider: ProviderId) -> Option<String> {
         let key = match self {
-            KeySource::Env => std::env::var("XAI_API_KEY").ok(),
+            KeySource::Env => std::env::var(provider.env_var()).ok(),
             KeySource::Fixed(key) => key.clone(),
+            KeySource::Only(keys) => keys
+                .iter()
+                .find(|(id, _)| *id == provider)
+                .map(|(_, key)| key.clone()),
         };
         key.filter(|k| !k.trim().is_empty())
     }
@@ -145,8 +173,65 @@ impl KeySource {
 impl fmt::Debug for KeySource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KeySource::Env => write!(f, "Env(XAI_API_KEY, redacted)"),
+            KeySource::Env => write!(f, "Env(redacted)"),
             KeySource::Fixed(_) => write!(f, "Fixed(redacted)"),
+            KeySource::Only(keys) => {
+                let ids: Vec<&str> = keys.iter().map(|(id, _)| id.as_str()).collect();
+                write!(f, "Only({ids:?}, redacted)")
+            }
+        }
+    }
+}
+
+/// The provider and model of an LLM question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmChoice {
+    /// The provider.
+    pub provider: ProviderId,
+    /// The model id.
+    pub model: String,
+}
+
+impl LlmChoice {
+    /// Reads the `llm` field of an ask. With no provider: the environment
+    /// (`BLENDER_COPILOT_PROVIDER`, `BLENDER_COPILOT_MODEL`), else xAI. With
+    /// no or an empty model: the provider's default model.
+    ///
+    /// Errors: an unknown provider or a model id over [`MAX_MODEL_CHARS`].
+    pub fn new(provider: Option<&str>, model: Option<&str>) -> Result<LlmChoice, CoreError> {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let (provider, env_model) = match provider {
+            Some(name) => (name.to_string(), None),
+            None => (
+                env("BLENDER_COPILOT_PROVIDER").unwrap_or_else(|| "xai".to_string()),
+                env("BLENDER_COPILOT_MODEL"),
+            ),
+        };
+        let provider = ProviderId::parse(provider.trim()).ok_or_else(|| {
+            CoreError::BadRequest(format!(
+                "unknown provider {provider:?}; use xai, anthropic or openai"
+            ))
+        })?;
+        let model = model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .or(env_model)
+            .unwrap_or_else(|| provider.default_model().to_string());
+        if model.chars().count() > MAX_MODEL_CHARS {
+            return Err(CoreError::BadRequest(format!(
+                "a model id has at most {MAX_MODEL_CHARS} characters"
+            )));
+        }
+        Ok(LlmChoice { provider, model })
+    }
+}
+
+impl Default for LlmChoice {
+    fn default() -> Self {
+        LlmChoice {
+            provider: ProviderId::Xai,
+            model: DEFAULT_MODEL.to_string(),
         }
     }
 }
@@ -158,9 +243,11 @@ pub struct LlmAnswer {
     pub text: String,
     /// The highlight from the last line, or [`Highlight::None`].
     pub highlight: Highlight,
+    /// The provider that answered.
+    pub provider: ProviderId,
     /// The model that answered.
     pub model: String,
-    /// Token counts from the reply's `usage` field.
+    /// Token counts from the reply's usage field.
     pub tokens: TokenCounts,
     /// The cost in USD, `None` for a model without a price.
     pub cost_usd: Option<f64>,
@@ -168,186 +255,122 @@ pub struct LlmAnswer {
     pub steps: Option<Vec<Value>>,
 }
 
-/// The xAI client.
+/// The LLM facade: one client per provider.
 pub struct LlmClient {
-    transport: Box<dyn Transport>,
-    model: String,
-    key_source: KeySource,
+    providers: Vec<Box<dyn LlmProvider>>,
 }
 
 impl fmt::Debug for LlmClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LlmClient")
-            .field("model", &self.model)
-            .field("endpoint", &XAI_RESPONSES_URL)
-            .field("key_source", &self.key_source)
-            .finish_non_exhaustive()
+            .field("providers", &self.providers)
+            .finish()
     }
 }
 
 impl LlmClient {
-    /// Creates a client.
-    pub fn new(transport: Box<dyn Transport>, model: &str, key_source: KeySource) -> Self {
+    /// The three providers over one transport.
+    pub fn with_transport(transport: Arc<dyn Transport>, keys: KeySource) -> Self {
         LlmClient {
-            transport,
-            model: model.to_string(),
-            key_source,
+            providers: vec![
+                Box::new(ResponsesClient::xai(Arc::clone(&transport), keys.clone())),
+                Box::new(AnthropicClient::new(Arc::clone(&transport), keys.clone())),
+                Box::new(ResponsesClient::openai(transport, keys)),
+            ],
         }
     }
 
-    /// Creates the real client: [`XaiTransport`], the model from
-    /// `BLENDER_COPILOT_MODEL` (default [`DEFAULT_MODEL`]) and the key from
-    /// `XAI_API_KEY`.
+    /// The real client: [`HttpTransport`], keys from the environment.
     pub fn from_env() -> Self {
-        let model = std::env::var("BLENDER_COPILOT_MODEL")
-            .ok()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_MODEL.to_string());
-        LlmClient::new(Box::new(XaiTransport::new()), &model, KeySource::Env)
+        LlmClient::with_transport(Arc::new(HttpTransport::new()), KeySource::Env)
     }
 
-    /// The model name.
-    pub fn model(&self) -> &str {
-        &self.model
-    }
-
-    /// Asks the LLM one question with the context snapshot.
-    pub fn ask(&self, question: &str, context: &ContextSnapshot) -> Result<LlmAnswer, CoreError> {
-        self.ask_with_history(question, context, &[])
-    }
-
-    /// Asks the LLM one question with the context and the conversation so
-    /// far (oldest turn first).
-    pub fn ask_with_history(
+    /// Asks the chosen provider one question with the context snapshot and
+    /// the conversation so far (oldest turn first).
+    pub fn ask(
         &self,
+        choice: &LlmChoice,
         question: &str,
         context: &ContextSnapshot,
         history: &[Turn],
     ) -> Result<LlmAnswer, CoreError> {
-        let key = self.key_source.key().ok_or(CoreError::MissingApiKey)?;
-        let body = build_request_body(&self.model, question, context, history)?;
-        let reply = self.transport.post_json(XAI_RESPONSES_URL, &key, &body)?;
-        if !(200..300).contains(&reply.status) {
-            return Err(CoreError::Http {
-                status: reply.status,
-            });
-        }
-        parse_reply(&reply.body, &self.model)
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.id() == choice.provider)
+            .ok_or_else(|| CoreError::BadRequest("no client for this provider".to_string()))?;
+        let reply = provider.complete(&chat_request(&choice.model, question, context, history))?;
+        let (text, highlight, steps) = split_reply(&reply.text);
+        Ok(LlmAnswer {
+            cost_usd: cost_usd(choice.provider, &choice.model, &reply.tokens),
+            text,
+            highlight,
+            provider: choice.provider,
+            // The price lookup uses the requested model name: a reply may
+            // name a dated alias that is not in the price table.
+            model: choice.model.clone(),
+            tokens: reply.tokens,
+            steps,
+        })
     }
 }
 
-/// Builds the JSON body of a Responses API request: the system message,
-/// one user and one assistant message per turn, then the question with the
-/// compact context JSON.
+/// The provider-neutral request: the system prompt, one user and one
+/// assistant message per turn, then the question with the context JSON.
+pub fn chat_request(
+    model: &str,
+    question: &str,
+    context: &ContextSnapshot,
+    history: &[Turn],
+) -> ChatRequest {
+    let mut messages = Vec::with_capacity(history.len() * 2 + 1);
+    for turn in history {
+        messages.push(ChatMessage {
+            role: Role::User,
+            content: turn.question.clone(),
+        });
+        messages.push(ChatMessage {
+            role: Role::Assistant,
+            content: turn.answer.clone(),
+        });
+    }
+    messages.push(ChatMessage {
+        role: Role::User,
+        content: format!("Context: {}\nQuestion: {question}", context.prompt_json()),
+    });
+    ChatRequest {
+        model: model.to_string(),
+        system: SYSTEM_PROMPT.to_string(),
+        messages,
+    }
+}
+
+/// Builds the JSON body of an xAI Responses API request (see
+/// [`chat_request`]).
 pub fn build_request_body(
     model: &str,
     question: &str,
     context: &ContextSnapshot,
     history: &[Turn],
 ) -> Result<String, CoreError> {
-    let mut input = vec![json!({"role": "system", "content": SYSTEM_PROMPT})];
-    for turn in history {
-        input.push(json!({"role": "user", "content": turn.question}));
-        input.push(json!({"role": "assistant", "content": turn.answer}));
-    }
-    let context_json = context.prompt_json();
-    input.push(json!({
-        "role": "user",
-        "content": format!("Context: {context_json}\nQuestion: {question}"),
-    }));
-    let body = json!({"model": model, "store": false, "input": input});
-    Ok(body.to_string())
+    Ok(responses::request_body(&chat_request(
+        model, question, context, history,
+    )))
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct UsageJson {
-    input_tokens: u64,
-    output_tokens: u64,
-    input_tokens_details: Option<InputDetails>,
-    output_tokens_details: Option<OutputDetails>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct InputDetails {
-    cached_tokens: u64,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OutputDetails {
-    reasoning_tokens: u64,
-}
-
-/// Parses a Responses API reply body into an answer.
+/// Parses an xAI Responses API reply body into an answer.
 pub fn parse_reply(body: &str, model: &str) -> Result<LlmAnswer, CoreError> {
-    let value: Value =
-        serde_json::from_str(body).map_err(|e| CoreError::BadReply(e.to_string()))?;
-    let text = reply_text(&value)
-        .ok_or_else(|| CoreError::BadReply("the reply has no output text".to_string()))?;
-    let usage: UsageJson = value
-        .get("usage")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| CoreError::BadReply(e.to_string()))?
-        .unwrap_or_default();
-    let tokens = TokenCounts {
-        input: usage.input_tokens,
-        cached_input: usage.input_tokens_details.map_or(0, |d| d.cached_tokens),
-        output: usage.output_tokens,
-        reasoning: usage
-            .output_tokens_details
-            .map_or(0, |d| d.reasoning_tokens),
-    };
-    // The price lookup uses the requested model name: the reply may name a
-    // dated alias that is not in the price table.
-    let model = model.to_string();
-    let (text, highlight, steps) = split_reply(&text);
+    let reply = responses::parse_body(body)?;
+    let (text, highlight, steps) = split_reply(&reply.text);
     Ok(LlmAnswer {
-        cost_usd: cost_usd(&model, &tokens),
+        cost_usd: cost_usd(ProviderId::Xai, model, &reply.tokens),
         text,
         highlight,
-        model,
-        tokens,
+        provider: ProviderId::Xai,
+        model: model.to_string(),
+        tokens: reply.tokens,
         steps,
     })
-}
-
-/// The text of all `output_text` parts of `message` items, or the top-level
-/// `output_text` field.
-fn reply_text(value: &Value) -> Option<String> {
-    let mut parts = Vec::new();
-    for item in value
-        .get("output")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if item.get("type").and_then(Value::as_str) != Some("message") {
-            continue;
-        }
-        for part in item
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if part.get("type").and_then(Value::as_str) == Some("output_text") {
-                if let Some(text) = part.get("text").and_then(Value::as_str) {
-                    parts.push(text.to_string());
-                }
-            }
-        }
-    }
-    if parts.is_empty() {
-        if let Some(text) = value.get("output_text").and_then(Value::as_str) {
-            parts.push(text.to_string());
-        }
-    }
-    let text = parts.join("\n");
-    (!text.trim().is_empty()).then_some(text)
 }
 
 /// Splits the final `{"highlight": ...}` line off an answer.

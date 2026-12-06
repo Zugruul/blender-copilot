@@ -9,9 +9,13 @@
 //! - `{"type":"progress","id":3,"guide":"g1","context":{...}}`
 //! - `{"type":"guide_goto","id":4,"guide":"g1","step":2,"context":{...}}`
 //! - `{"type":"guide_cancel","id":5,"guide":"g1"}`
+//! - `{"type":"status","id":6}`: the providers with their key state.
+//!
+//! An ask may name the LLM: `"llm":{"provider":"anthropic","model":"..."}`.
 //!
 //! Replies: `{"type":"answer","v":2,...}`, `{"type":"pong",...}`,
-//! `{"type":"reset_done","id":2}` and `{"type":"guide_step",...}`. Answers are
+//! `{"type":"reset_done","id":2}`, `{"type":"guide_step",...}` and
+//! `{"type":"status",...}`. Answers are
 //! always in the protocol 2 shape; the new fields are additive.
 
 use std::time::Instant;
@@ -23,8 +27,9 @@ use crate::accounting::TokenCounts;
 use crate::context::ContextSnapshot;
 use crate::error::CoreError;
 use crate::highlight::Highlight;
-use crate::llm::LlmAnswer;
+use crate::llm::{KeySource, LlmAnswer, LlmChoice};
 use crate::memory::Turn;
+use crate::provider::ProviderId;
 use crate::session::Session;
 
 /// The protocol version of this core. The v2 addon accepts only this one.
@@ -46,6 +51,15 @@ pub enum Request {
         /// The Blender context snapshot.
         #[serde(default)]
         context: ContextSnapshot,
+        /// The LLM for a question the router does not answer.
+        #[serde(default)]
+        llm: Option<LlmField>,
+    },
+    /// The providers with their key state, for the Settings panel.
+    Status {
+        /// The request id.
+        #[serde(default)]
+        id: Option<u64>,
     },
     /// A start-up check.
     Ping {
@@ -90,6 +104,63 @@ pub enum Request {
     },
 }
 
+/// The `llm` field of an ask.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LlmField {
+    /// `xai`, `anthropic` or `openai`.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The model id; empty or missing means the provider's default.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// One provider in a status reply. It says whether a key is set, never the
+/// key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProviderStatus {
+    /// `xai`, `anthropic` or `openai`.
+    pub id: ProviderId,
+    /// The name the panel shows.
+    pub label: &'static str,
+    /// The key variable.
+    pub env_var: &'static str,
+    /// `true` when the key variable is set in the core's environment.
+    pub key: bool,
+    /// The default model.
+    pub default_model: &'static str,
+    /// The models of the picker.
+    pub models: &'static [&'static str],
+}
+
+/// The status of every provider, in [`ProviderId::ALL`] order.
+pub fn provider_status(keys: &KeySource) -> Vec<ProviderStatus> {
+    ProviderId::ALL
+        .into_iter()
+        .map(|id| ProviderStatus {
+            id,
+            label: id.label(),
+            env_var: id.env_var(),
+            key: keys.has_key(id),
+            default_model: id.default_model(),
+            models: id.models(),
+        })
+        .collect()
+}
+
+/// The LLM answers of one provider in this core session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProviderTotal {
+    /// The provider.
+    pub provider: ProviderId,
+    /// LLM answers so far.
+    pub answers: u64,
+    /// Their summed cost in USD (answers without a price count as 0).
+    pub cost_usd: f64,
+    /// Their summed latency in milliseconds.
+    pub latency_ms: f64,
+}
+
 /// Where an answer comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +178,9 @@ pub enum Source {
 pub struct Usage {
     /// Time from request to answer in the core, in milliseconds.
     pub latency_ms: f64,
+    /// The provider, for LLM answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderId>,
     /// The model, for LLM answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -184,6 +258,9 @@ pub struct Answer {
     /// The router intent, for router answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intent: Option<String>,
+    /// The LLM answers per provider in this core session, on LLM answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totals: Option<Vec<ProviderTotal>>,
 }
 
 /// The state of the active guide after a guide request.
@@ -233,6 +310,13 @@ pub enum Response {
     },
     /// The reply to a guide request.
     GuideStep(GuideStep),
+    /// The reply to a status request.
+    Status {
+        /// The request id.
+        id: Option<u64>,
+        /// Every provider with its key state and models.
+        providers: Vec<ProviderStatus>,
+    },
 }
 
 /// An open question for the LLM, with what [`Session::finish_llm`] needs.
@@ -250,6 +334,8 @@ pub struct LlmJob {
     pub epoch: u64,
     /// The ask sequence number of this question.
     pub ask_seq: u64,
+    /// The provider and model to ask.
+    pub choice: LlmChoice,
 }
 
 /// What the core does with a request line.
@@ -295,6 +381,10 @@ pub fn dispatch(session: &Session, line: &str) -> Dispatch {
             protocol: PROTOCOL_VERSION,
             min_protocol: MIN_PROTOCOL,
         }),
+        Request::Status { id } => Dispatch::Reply(Response::Status {
+            id,
+            providers: session.provider_status(),
+        }),
         Request::Reset { id } => {
             session.reset();
             Dispatch::Reply(Response::ResetDone { id })
@@ -325,13 +415,22 @@ pub fn dispatch(session: &Session, line: &str) -> Dispatch {
             id,
             question,
             mut context,
+            llm,
         } => {
             context.cap();
             if question.trim().is_empty() && !context.has_button() {
                 let error = CoreError::BadRequest("type a question first".to_string());
                 return Dispatch::Reply(error_response(Some(id), &error, 0.0));
             }
-            session.ask(id, question, context, started)
+            let llm = llm.unwrap_or(LlmField {
+                provider: None,
+                model: None,
+            });
+            let choice = match LlmChoice::new(llm.provider.as_deref(), llm.model.as_deref()) {
+                Ok(choice) => choice,
+                Err(error) => return Dispatch::Reply(error_response(Some(id), &error, 0.0)),
+            };
+            session.ask(id, question, context, choice, started)
         }
     }
 }
@@ -355,6 +454,7 @@ pub fn llm_response(id: u64, result: Result<LlmAnswer, CoreError>, latency_ms: f
                 highlight: answer.highlight,
                 usage: Usage {
                     latency_ms,
+                    provider: Some(answer.provider),
                     model: Some(answer.model),
                     input_tokens: input,
                     cached_input_tokens: cached_input,
@@ -365,6 +465,7 @@ pub fn llm_response(id: u64, result: Result<LlmAnswer, CoreError>, latency_ms: f
                 memory: None,
                 guide: None,
                 intent: None,
+                totals: None,
             })
         }
         Err(error) => error_response(Some(id), &error, latency_ms),
@@ -394,6 +495,7 @@ pub fn router_response(
         memory: None,
         guide: None,
         intent: Some(intent.to_string()),
+        totals: None,
     })
 }
 
@@ -414,6 +516,7 @@ pub fn error_response(id: Option<u64>, error: &CoreError, latency_ms: f64) -> Re
         memory: None,
         guide: None,
         intent: None,
+        totals: None,
     })
 }
 

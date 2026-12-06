@@ -9,6 +9,7 @@
 //! - A follow-up ("and in Edit Mode?") with memory and an API key skips the
 //!   router, so the LLM sees the history. Without a key the router answers.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
@@ -16,12 +17,13 @@ use std::time::Instant;
 use crate::context::ContextSnapshot;
 use crate::error::CoreError;
 use crate::guide::{from_llm, recipe, ActiveGuide, Guide};
-use crate::llm::{KeySource, LlmAnswer};
+use crate::llm::{KeySource, LlmAnswer, LlmChoice};
 use crate::memory::{Conversation, Turn, TOKEN_BUDGET};
 use crate::protocol::{
-    elapsed_ms, error_response, llm_response, router_response, Dispatch, GuideInfo, GuideStep,
-    LlmJob, MemoryInfo, Response, Source,
+    elapsed_ms, error_response, llm_response, provider_status, router_response, Dispatch,
+    GuideInfo, GuideStep, LlmJob, MemoryInfo, ProviderStatus, ProviderTotal, Response, Source,
 };
+use crate::provider::ProviderId;
 use crate::router::Router;
 
 /// Words that mark a follow-up when they start the question.
@@ -60,9 +62,24 @@ struct State {
     installed_seq: u64,
     guide: Option<ActiveGuide>,
     guides_started: u64,
+    /// LLM answers per provider in this core session; a reset keeps them.
+    totals: BTreeMap<ProviderId, ProviderTotal>,
 }
 
 impl State {
+    /// Adds one LLM answer to its provider's total.
+    fn count(&mut self, provider: ProviderId, cost_usd: Option<f64>, latency_ms: f64) {
+        let total = self.totals.entry(provider).or_insert(ProviderTotal {
+            provider,
+            answers: 0,
+            cost_usd: 0.0,
+            latency_ms: 0.0,
+        });
+        total.answers += 1;
+        total.cost_usd += cost_usd.unwrap_or(0.0);
+        total.latency_ms += latency_ms;
+    }
+
     fn memory_info(&self) -> MemoryInfo {
         MemoryInfo {
             turns: self.memory.len(),
@@ -140,12 +157,14 @@ impl Session {
         id: u64,
         question: String,
         context: ContextSnapshot,
+        choice: LlmChoice,
         started: Instant,
     ) -> Dispatch {
         let mut state = self.lock();
         state.ask_seq += 1;
         let seq = state.ask_seq;
-        let follow_up = !state.memory.is_empty() && is_follow_up(&question) && self.keys.has_key();
+        let has_key = self.keys.has_key(choice.provider);
+        let follow_up = !state.memory.is_empty() && is_follow_up(&question) && has_key;
         if !follow_up {
             if let Some(hit) = self.router.route(&question, &context) {
                 let guide = recipe(hit.intent_id).map(|g| state.install(g, seq, &context));
@@ -169,9 +188,10 @@ impl Session {
                 return Dispatch::Reply(response);
             }
         }
-        if !self.keys.has_key() {
+        if !has_key {
             return Dispatch::Reply(no_key_response(
                 id,
+                choice.provider,
                 &self.router.suggest(&question),
                 started,
             ));
@@ -183,6 +203,7 @@ impl Session {
             history: state.memory.turns(),
             epoch: state.epoch,
             ask_seq: seq,
+            choice,
         })
     }
 
@@ -202,6 +223,8 @@ impl Session {
         if let Response::Answer(answer) = &mut response {
             if answer.source == Source::Llm {
                 let mut state = self.lock();
+                state.count(job.choice.provider, answer.usage.cost_usd, latency_ms);
+                answer.totals = Some(state.totals.values().cloned().collect());
                 let current = job.epoch == state.epoch;
                 let guide = steps
                     .as_deref()
@@ -229,6 +252,11 @@ impl Session {
             }
         }
         response
+    }
+
+    /// Every provider with its key state, for the Settings panel.
+    pub fn provider_status(&self) -> Vec<ProviderStatus> {
+        provider_status(&self.keys)
     }
 
     /// "New chat": a new epoch, no memory, no guide.
@@ -301,8 +329,14 @@ fn stale(id: u64, guide: &str) -> GuideStep {
 
 /// The answer to a question the router did not answer when no key is set:
 /// the nearest intents ("Did you mean"), then how to set the key.
-fn no_key_response(id: u64, suggestions: &[String], started: Instant) -> Response {
-    let mut response = error_response(Some(id), &CoreError::MissingApiKey, elapsed_ms(started));
+fn no_key_response(
+    id: u64,
+    provider: ProviderId,
+    suggestions: &[String],
+    started: Instant,
+) -> Response {
+    let error = CoreError::MissingApiKey(provider);
+    let mut response = error_response(Some(id), &error, elapsed_ms(started));
     if let (Response::Answer(answer), false) = (&mut response, suggestions.is_empty()) {
         answer.text = format!(
             "No shortcut answer for this. Did you mean: {}? Ask with that name. {}",
