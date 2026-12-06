@@ -366,5 +366,19 @@ class BpyGlueTest(unittest.TestCase):
         self.assertIsNone(hl._pulse_tick())
 
 
+    def test_addon_register_adds_the_hotkey_and_the_menu_entry(self):
+        sys.modules.pop("blender_copilot", None)
+        addon = importlib.import_module("blender_copilot")
+        menu = self.bpy.types.UI_MT_button_context_menu
+        km = self.bpy.context.window_manager.keyconfigs.addon.keymaps.new.return_value
+        addon.register()
+        ops = sys.modules["blender_copilot.operators"]
+        menu.append.assert_called_once_with(ops.draw_button_menu)
+        km.keymap_items.new.assert_called_once()
+        addon.unregister()
+        menu.remove.assert_called_once_with(ops.draw_button_menu)
+        km.keymap_items.remove.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
