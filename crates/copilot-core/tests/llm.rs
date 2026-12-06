@@ -213,7 +213,8 @@ fn split_highlight_handles_fences_and_bad_lines() {
         }
     );
     let (text, h) = split_highlight("Press E.\n{\"highlight\": {\"kind\": \"spaceship\"}}");
-    assert_eq!(text, "Press E.\n{\"highlight\": {\"kind\": \"spaceship\"}}");
+    // Protocol 2: a line with an unknown kind is removed; the highlight is none.
+    assert_eq!(text, "Press E.");
     assert_eq!(h, Highlight::None);
 }
 

@@ -27,12 +27,22 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 const SYSTEM_PROMPT: &str = "You are a Blender 4.x tutor for a beginner. Answer in short \
 numbered steps. Name the editor, the tab and the shortcut keys. Teach; do not write Python \
-scripts. Use the context JSON to adapt the answer to the current mode and selection. End \
-with one line of JSON and nothing after it: {\"highlight\": H}, where H is one of \
+scripts. Use the context JSON to adapt the answer to the current mode, selection, the area \
+under the mouse (hover) and the button the user asks about (button). End with one line of \
+JSON and nothing after it: {\"highlight\": H}, where H is one of \
 {\"kind\":\"key\",\"keys\":[\"Ctrl\",\"B\"]}, \
 {\"kind\":\"viewport_point\",\"keys\":[\"E\"]}, \
 {\"kind\":\"properties_tab\",\"tab\":\"MODIFIER\"} (a SpaceProperties.context identifier), \
-{\"kind\":\"editor\",\"area_type\":\"VIEW_3D\"} or {\"kind\":\"none\"}.";
+{\"kind\":\"editor\",\"area_type\":\"VIEW_3D\"}, \
+{\"kind\":\"region\",\"area_type\":\"VIEW_3D\",\"region_type\":\"TOOLS\",\"keys\":[\"E\"]} \
+(region_type one of HEADER, TOOL_HEADER, TOOLS, UI, WINDOW, NAVIGATION_BAR; keys optional), \
+{\"kind\":\"hover_area\"} (the area the user pointed at) or {\"kind\":\"none\"}. When the \
+task needs 2 to 8 actions in order, the JSON line may also hold \"steps\": \
+{\"highlight\": H, \"steps\": [{\"text\": \"...\", \"highlight\": H, \"done_when\": C}]}, \
+where done_when is optional and C is one of {\"mode\":\"EDIT_MESH\"}, \
+{\"select_mode\":[\"FACE\"]}, {\"selected_faces\":{\"min\":1,\"max\":1}}, \
+{\"selected_verts\":{\"min\":1,\"max\":null}}, {\"operator_ran_since\":[\"MESH_OT_merge\"]}, \
+{\"properties_tab\":\"MATERIAL\"} or {\"materials\":{\"min\":1}}.";
 
 /// An HTTP reply: status and body text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,14 +304,14 @@ pub fn parse_reply(body: &str, model: &str) -> Result<LlmAnswer, CoreError> {
     // The price lookup uses the requested model name: the reply may name a
     // dated alias that is not in the price table.
     let model = model.to_string();
-    let (text, highlight) = split_highlight(&text);
+    let (text, highlight, steps) = split_reply(&text);
     Ok(LlmAnswer {
         cost_usd: cost_usd(&model, &tokens),
         text,
         highlight,
         model,
         tokens,
-        steps: None,
+        steps,
     })
 }
 
@@ -340,32 +350,43 @@ fn reply_text(value: &Value) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-#[derive(Deserialize)]
-struct HighlightLine {
-    highlight: Highlight,
-}
-
 /// Splits the final `{"highlight": ...}` line off an answer.
 ///
 /// Code fence lines around it are dropped too. When the last line is not a
-/// valid highlight line, the text stays as it is and the highlight is
+/// highlight line, the text stays as it is and the highlight is
 /// [`Highlight::None`].
 pub fn split_highlight(text: &str) -> (String, Highlight) {
+    let (text, highlight, _) = split_reply(text);
+    (text, highlight)
+}
+
+/// Splits the final JSON line off an answer: `{"highlight": H}` or
+/// `{"highlight": H, "steps": [...]}`.
+///
+/// The highlight is [`Highlight::None`] when it has an unknown kind or a bad
+/// region type; the line is still removed. The steps come back raw, for
+/// [`crate::guide`] to validate. When the last line is not such a JSON
+/// object, the text stays as it is.
+pub fn split_reply(text: &str) -> (String, Highlight, Option<Vec<Value>>) {
     let mut lines: Vec<&str> = text.trim_end().lines().collect();
     while lines.last().is_some_and(|l| l.trim().starts_with("```")) {
         lines.pop();
     }
-    let Some(last) = lines.last() else {
-        return (text.trim().to_string(), Highlight::None);
+    let parsed = lines
+        .last()
+        .and_then(|last| serde_json::from_str::<Value>(last.trim()).ok())
+        .filter(|value| value.get("highlight").is_some());
+    let Some(line) = parsed else {
+        return (text.trim().to_string(), Highlight::None, None);
     };
-    match serde_json::from_str::<HighlightLine>(last.trim()) {
-        Ok(line) => {
-            lines.pop();
-            while lines.last().is_some_and(|l| l.trim().starts_with("```")) {
-                lines.pop();
-            }
-            (lines.join("\n").trim().to_string(), line.highlight)
-        }
-        Err(_) => (text.trim().to_string(), Highlight::None),
+    lines.pop();
+    while lines.last().is_some_and(|l| l.trim().starts_with("```")) {
+        lines.pop();
     }
+    let highlight = line
+        .get("highlight")
+        .map(Highlight::from_value)
+        .unwrap_or_default();
+    let steps = line.get("steps").and_then(Value::as_array).cloned();
+    (lines.join("\n").trim().to_string(), highlight, steps)
 }

@@ -44,7 +44,8 @@ impl fmt::Display for CoreError {
         match self {
             CoreError::MissingApiKey => write!(
                 f,
-                "Set XAI_API_KEY to enable open questions. Shortcut answers still work."
+                "Set XAI_API_KEY to enable open questions. Shortcut answers still work. \
+                 On Windows: setx XAI_API_KEY \"<key>\", then restart Blender."
             ),
             CoreError::Timeout => write!(
                 f,

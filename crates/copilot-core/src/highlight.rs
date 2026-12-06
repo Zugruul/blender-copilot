@@ -30,7 +30,52 @@ pub enum Highlight {
         /// The `Area.type` identifier, for example `VIEW_3D`.
         area_type: String,
     },
+    /// An outline of one region of an area, with an optional key label.
+    Region {
+        /// The `Area.type` identifier, for example `VIEW_3D`.
+        area_type: String,
+        /// The `Region.type`; one of [`REGION_TYPES`].
+        region_type: String,
+        /// The keys of the optional key label.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keys: Vec<String>,
+    },
+    /// An outline of the area the question came from ("Ask here").
+    HoverArea,
     /// No highlight.
     #[default]
     None,
+}
+
+/// The region types a [`Highlight::Region`] may name.
+pub const REGION_TYPES: &[&str] = &[
+    "HEADER",
+    "TOOL_HEADER",
+    "TOOLS",
+    "UI",
+    "WINDOW",
+    "NAVIGATION_BAR",
+];
+
+impl Highlight {
+    /// The highlight, or [`Highlight::None`] when it names a region type
+    /// that is not in [`REGION_TYPES`].
+    pub fn validated(self) -> Highlight {
+        match &self {
+            Highlight::Region { region_type, .. }
+                if !REGION_TYPES.contains(&region_type.as_str()) =>
+            {
+                Highlight::None
+            }
+            _ => self,
+        }
+    }
+
+    /// Reads a highlight from JSON. An unknown kind or a bad field gives
+    /// [`Highlight::None`].
+    pub fn from_value(value: &serde_json::Value) -> Highlight {
+        serde_json::from_value::<Highlight>(value.clone())
+            .map(Highlight::validated)
+            .unwrap_or_default()
+    }
 }
