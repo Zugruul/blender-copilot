@@ -681,11 +681,12 @@ def main():
         for name in ("COPILOT_OT_ask", "COPILOT_OT_show_me", "COPILOT_OT_clear_highlight",
                      "COPILOT_OT_ask_here", "COPILOT_OT_explain_button", "COPILOT_OT_new_chat",
                      "COPILOT_OT_guide_back", "COPILOT_OT_guide_next", "COPILOT_OT_guide_stop",
+                     "COPILOT_OT_guide_done",
                      "COPILOT_OT_listen", "COPILOT_OT_settings", "COPILOT_OT_refresh_status",
                      "COPILOT_OT_list_voices", "VIEW3D_PT_copilot"):
             expect(hasattr(bpy.types, name), "bpy.types.{} is missing".format(name))
         for op in ("ask", "show_me", "clear_highlight", "ask_here", "explain_button", "new_chat",
-                   "guide_back", "guide_next", "guide_stop", "listen", "settings",
+                   "guide_back", "guide_next", "guide_stop", "guide_done", "listen", "settings",
                    "refresh_status", "list_voices"):
             expect(op in dir(bpy.ops.copilot), "bpy.ops.copilot.{} is missing".format(op))
         expect(bpy.types.VIEW3D_PT_copilot.bl_category == "Copilot", "panel tab is not Copilot")

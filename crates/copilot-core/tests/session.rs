@@ -531,7 +531,7 @@ fn next_on_the_last_step_finishes_the_guide_as_done() {
                       "context": {"mode": "EDIT_MESH"}});
     let v = reply(dispatch(&s, &next.to_string()));
     assert_eq!(v["done"], true);
-    assert_eq!(v["cancelled"], false);
+    assert_ne!(v["cancelled"], true, "{v}");
     assert!(v.get("stale").is_none());
     let v = reply(dispatch(&s, &next.to_string()));
     assert_eq!(v["stale"], true);

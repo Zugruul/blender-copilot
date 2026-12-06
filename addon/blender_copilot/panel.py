@@ -28,9 +28,11 @@ def _draw_guide(layout, guide, width):
     back = row.row(align=True)
     back.enabled = guide["step"] > 1
     back.operator("copilot.guide_back", icon="TRIA_LEFT")
-    nxt = row.row(align=True)
-    nxt.enabled = guide["step"] < guide["total"]
-    nxt.operator("copilot.guide_next", icon="TRIA_RIGHT")
+    if guide["step"] < guide["total"]:
+        row.operator("copilot.guide_next", icon="TRIA_RIGHT")
+    else:
+        # The last step may have no check that ends it: Done ends the guide.
+        row.operator("copilot.guide_done", icon="CHECKMARK")
     row.operator("copilot.guide_stop", icon="CANCEL")
 
 

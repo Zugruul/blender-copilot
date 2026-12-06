@@ -294,12 +294,19 @@ impl Session {
         reply
     }
 
-    /// Back or Next to step `step` of guide `guide`.
+    /// Back or Next to step `step` of guide `guide`. Step `total + 1` is
+    /// Next on the last step (the panel's Done): the guide ends as done,
+    /// not cancelled. A step further past the end clamps to the last step.
     pub fn goto(&self, id: u64, guide: &str, step: u32, context: &ContextSnapshot) -> GuideStep {
         let mut state = self.lock();
         let Some(active) = state.guide_named(guide) else {
             return stale(id, guide);
         };
+        if u64::from(step) == u64::from(active.total()) + 1 {
+            let reply = step_reply(id, active, true, false);
+            state.guide = None;
+            return reply;
+        }
         active.goto(step, context);
         step_reply(id, active, false, false)
     }

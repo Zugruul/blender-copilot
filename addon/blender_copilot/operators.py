@@ -547,6 +547,22 @@ class COPILOT_OT_guide_next(bpy.types.Operator):
         return _guide_goto(+1)
 
 
+class COPILOT_OT_guide_done(bpy.types.Operator):
+    """Finish the guide: the last step is done"""
+
+    bl_idname = "copilot.guide_done"
+    bl_label = "Done"
+
+    def execute(self, context):
+        guide, client = STATE.guide, STATE.client
+        if guide is None or client is None:
+            return {"CANCELLED"}
+        # Step total + 1 tells the core that the last step is done.
+        client.goto_step(guide["id"], guide["total"] + 1, _guide_snapshot())
+        _ensure_timer()
+        return {"FINISHED"}
+
+
 class COPILOT_OT_guide_stop(bpy.types.Operator):
     """Stop the guide"""
 
@@ -666,6 +682,7 @@ CLASSES = [
     COPILOT_OT_new_chat,
     COPILOT_OT_guide_back,
     COPILOT_OT_guide_next,
+    COPILOT_OT_guide_done,
     COPILOT_OT_guide_stop,
     COPILOT_OT_show_me,
     COPILOT_OT_clear_highlight,
