@@ -9,7 +9,7 @@ use copilot_core::session::Session;
 use serde_json::{json, Value};
 
 fn session() -> Session {
-    Session::new(KeySource::Fixed(None))
+    Session::new(KeySource::Fixed(Some("k".to_string())))
 }
 
 fn reply_json(d: Dispatch) -> Value {

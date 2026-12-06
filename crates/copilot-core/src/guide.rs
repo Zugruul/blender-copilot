@@ -168,7 +168,7 @@ pub fn recipe(intent_id: &str) -> Option<Guide> {
                 ),
                 step(
                     "Press Alt+A to select nothing, press 3 for face select, then click the \
-                     top face.",
+                     face that becomes the point (the top face for a pointy top).",
                     key(&["3"]),
                     Some(Check::All(vec![
                         Check::SelectedFaces {
@@ -179,7 +179,7 @@ pub fn recipe(intent_id: &str) -> Option<Guide> {
                     ])),
                 ),
                 step(
-                    "Press M and pick At Center: the top face becomes one point.",
+                    "Press M and pick At Center: the face becomes one point.",
                     Highlight::ViewportPoint {
                         keys: vec!["M".to_string()],
                     },

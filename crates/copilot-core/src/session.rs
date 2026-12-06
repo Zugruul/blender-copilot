@@ -19,8 +19,8 @@ use crate::guide::{from_llm, recipe, ActiveGuide, Guide};
 use crate::llm::{KeySource, LlmAnswer};
 use crate::memory::{Conversation, Turn, TOKEN_BUDGET};
 use crate::protocol::{
-    llm_response, router_response, Dispatch, GuideInfo, GuideStep, LlmJob, MemoryInfo, Response,
-    Source,
+    elapsed_ms, error_response, llm_response, router_response, Dispatch, GuideInfo, GuideStep,
+    LlmJob, MemoryInfo, Response, Source,
 };
 use crate::router::Router;
 
@@ -169,6 +169,13 @@ impl Session {
                 return Dispatch::Reply(response);
             }
         }
+        if !self.keys.has_key() {
+            return Dispatch::Reply(no_key_response(
+                id,
+                &self.router.suggest(&question),
+                started,
+            ));
+        }
         Dispatch::Llm(LlmJob {
             id,
             question,
@@ -290,4 +297,18 @@ fn stale(id: u64, guide: &str) -> GuideStep {
         cancelled: false,
         stale: true,
     }
+}
+
+/// The answer to a question the router did not answer when no key is set:
+/// the nearest intents ("Did you mean"), then how to set the key.
+fn no_key_response(id: u64, suggestions: &[String], started: Instant) -> Response {
+    let mut response = error_response(Some(id), &CoreError::MissingApiKey, elapsed_ms(started));
+    if let (Response::Answer(answer), false) = (&mut response, suggestions.is_empty()) {
+        answer.text = format!(
+            "No shortcut answer for this. Did you mean: {}? Ask with that name. {}",
+            suggestions.join(", "),
+            answer.text
+        );
+    }
+    response
 }

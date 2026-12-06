@@ -72,12 +72,13 @@ const TARGET_WORDS: &[&str] = &[
 
 /// Position words: they may sit in a loose gap and fill the part slot.
 const PART_WORDS: &[&str] = &[
-    "top", "bottom", "middle", "side", "front", "back", "edge", "corner",
+    "top", "bottom", "middle", "side", "sides", "front", "back", "edge", "edges", "corner",
+    "corners", "ring", "rings",
 ];
 
 /// Words that may sit in a loose gap and carry no meaning there.
 const FILLER_WORDS: &[&str] = &[
-    "it", "this", "that", "my", "object", "cube", "mesh", "shape", "whole",
+    "it", "this", "that", "my", "object", "cube", "mesh", "shape", "whole", "only",
 ];
 
 /// Questions that ask about the button in the context.
@@ -129,6 +130,9 @@ struct Intent {
     tools: &'static [&'static str],
     /// Operator ids in the `mesh.x` form.
     operators: &'static [&'static str],
+    /// Steps with `{axis}`, `{sign}` and `{dir}` slots, used when the
+    /// question names a direction (up, down, left, right).
+    direction_steps: Option<&'static str>,
 }
 
 const BASE: Intent = Intent {
@@ -143,6 +147,7 @@ const BASE: Intent = Intent {
     variants: &[],
     tools: &[],
     operators: &[],
+    direction_steps: None,
 };
 
 /// The intent table. On a tie, the earlier intent wins.
@@ -235,6 +240,10 @@ const INTENTS: &[Intent] = &[
         }],
         tools: &["builtin.move"],
         operators: &["transform.translate"],
+        direction_steps: Some(
+            "Press G, then {axis}, move the mouse {dir} or type {sign}1 to move 1 m {dir}, then \
+             press Enter.",
+        ),
         ..BASE
     },
     Intent {
@@ -291,7 +300,13 @@ const INTENTS: &[Intent] = &[
     Intent {
         id: "toggle_edit_mode",
         title: "Switch between Object Mode and Edit Mode",
-        phrases: &["edit mode", "object mode", "switch mode"],
+        phrases: &[
+            "edit mode",
+            "object mode",
+            "switch mode",
+            "change shape",
+            "edit shape",
+        ],
         keys: &["Tab"],
         steps: "Hover the 3D viewport and press Tab.",
         operators: &["object.editmode_toggle", "object.mode_set"],
@@ -636,9 +651,16 @@ const INTENTS: &[Intent] = &[
     Intent {
         id: "render_image",
         title: "Render an image",
-        phrases: &["render", "render image", "rendering"],
+        phrases: &[
+            "render",
+            "render image",
+            "rendering",
+            "take picture",
+            "make picture",
+        ],
         keys: &["F12"],
-        steps: "Press F12. The image opens in a new window; use Image > Save As to keep it.",
+        steps: "Set the image size in the Output tab of the Properties editor. Press F12: the \
+                image opens in a new window; use Image > Save As to keep it.",
         operators: &["render.render"],
         ..BASE
     },
@@ -710,11 +732,15 @@ const INTENTS: &[Intent] = &[
     },
     Intent {
         id: "make_point",
-        title: "Make a point (pointy top)",
+        title: "Make a point",
         phrases: &["make ~ pointy", "make point", "sharp tip", "pointy"],
         keys: &["M"],
         steps: "Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the top \
                 face. Press M and pick At Center: the face becomes one point.",
+        part_steps: Some(
+            "Press Tab for Edit Mode. Press Alt+A, then 3 for face select, click the {part} \
+             face. Press M and pick At Center: the face becomes one point.",
+        ),
         ..BASE
     },
     Intent {
@@ -733,6 +759,84 @@ const INTENTS: &[Intent] = &[
         keys: &["Right-click"],
         steps: "Right-click the object in the 3D viewport and pick Shade Flat.",
         operators: &["object.shade_flat"],
+        ..BASE
+    },
+    Intent {
+        id: "front_view",
+        title: "View from the front",
+        phrases: &[
+            "front view",
+            "from front",
+            "view from front",
+            "look from front",
+        ],
+        keys: &["Numpad 1"],
+        steps: "Hover the 3D viewport and press Numpad 1. Numpad 3 is the side, Numpad 7 the \
+                top, Ctrl+Numpad 1 the back. No numpad: click the -Y circle of the axis gizmo \
+                at the top right of the viewport.",
+        operators: &["view3d.view_axis"],
+        ..BASE
+    },
+    Intent {
+        id: "select_part",
+        title: "Select part of the mesh",
+        phrases: &[
+            "box select",
+            "select part",
+            "select top",
+            "select bottom",
+            "select side",
+            "select corners",
+            "select ~ corners",
+            "pick ~ corners",
+            "pick ~ top",
+            "pick ~ bottom",
+            "select only",
+            "pick only",
+        ],
+        mode: ModeNeed::EditMesh,
+        keys: &["B"],
+        steps: "Press 1, 2 or 3 for vertex, edge or face select. Click one, Shift+click to add \
+                more, or press B and drag a box. Press Alt+Z (X-ray) first to also get the \
+                hidden back side.",
+        part_steps: Some(
+            "Press Alt+Z (X-ray) so the hidden back side is picked too, press B and drag a box \
+             around the {part}. Or click one and Shift+click to add more.",
+        ),
+        tools: &["builtin.select_box"],
+        operators: &["view3d.select_box"],
+        ..BASE
+    },
+    Intent {
+        id: "save_render",
+        title: "Save the rendered picture",
+        phrases: &[
+            "save picture",
+            "save render",
+            "save rendered image",
+            "save image",
+        ],
+        keys: &["Shift", "Alt", "S"],
+        steps: "In the render window (F11 shows it again), open Image > Save As \
+                (Shift+Alt+S), pick a folder and a name, click Save As Image.",
+        operators: &["image.save_as"],
+        ..BASE
+    },
+    Intent {
+        id: "save_file",
+        title: "Save your work",
+        phrases: &[
+            "save",
+            "save work",
+            "save my work",
+            "save file",
+            "save project",
+            "save blend file",
+        ],
+        keys: &["Ctrl", "S"],
+        steps: "Press Ctrl+S. The first time, pick a folder and a name, then click Save. Ctrl+S \
+                again saves over it.",
+        operators: &["wm.save_mainfile"],
         ..BASE
     },
 ];
@@ -843,11 +947,77 @@ impl Router {
             return None;
         }
         let best = hits.accepted.iter().max_by_key(|hit| hit.span.len)?;
-        let part = tokens
+        let part = part_run(&tokens);
+        let direction = best
+            .variant
+            .is_none()
+            .then(|| direction_of(&tokens))
+            .flatten();
+        answer(
+            hits.intent,
+            context,
+            best.variant,
+            part.as_deref(),
+            direction,
+        )
+    }
+}
+
+/// Words that say nothing about the action; [`Router::suggest`] skips them.
+const VAGUE_WORDS: &[&str] = &[
+    "how", "do", "i", "can", "you", "what", "is", "it", "this", "that", "with", "my", "get", "to",
+    "of", "on", "in", "at", "for", "and", "or", "me", "make", "want", "please", "where",
+];
+
+/// The most intents [`Router::suggest`] names.
+pub const MAX_SUGGESTIONS: usize = 3;
+
+/// `true` when two words share their first 4 letters (both 4 or more
+/// letters long) or are equal: "rounder" and "round".
+fn similar(a: &str, b: &str) -> bool {
+    a == b || (a.len() >= 4 && b.len() >= 4 && a.get(..4) == b.get(..4))
+}
+
+impl Router {
+    /// Up to [`MAX_SUGGESTIONS`] intents that share words with the question,
+    /// most shared words first, as "Bevel (Ctrl+B)". For a question the
+    /// router did not answer.
+    pub fn suggest(&self, question: &str) -> Vec<String> {
+        let words: Vec<String> = normalize(question)
+            .into_iter()
+            .filter(|w| !VAGUE_WORDS.contains(&w.as_str()))
+            .collect();
+        let mut scored: Vec<(usize, usize, &Intent)> = INTENTS
             .iter()
-            .find(|token| PART_WORDS.contains(&token.as_str()))
-            .map(String::as_str);
-        answer(hits.intent, context, best.variant, part)
+            .enumerate()
+            .filter_map(|(order, intent)| {
+                let title = intent.title.to_lowercase();
+                let vocabulary: Vec<&str> = intent
+                    .phrases
+                    .iter()
+                    .flat_map(|p| p.split(' '))
+                    .chain(title.split(|c: char| !c.is_alphanumeric()))
+                    .filter(|w| !w.is_empty() && *w != "~")
+                    .collect();
+                let score = words
+                    .iter()
+                    .filter(|w| vocabulary.iter().any(|v| similar(w, v)))
+                    .count();
+                (score > 0).then_some((score, order, intent))
+            })
+            .collect();
+        scored.sort_by_key(|&(score, order, _)| (std::cmp::Reverse(score), order));
+        scored
+            .into_iter()
+            .take(MAX_SUGGESTIONS)
+            .map(|(_, _, intent)| {
+                if intent.keys.is_empty() {
+                    intent.title.to_string()
+                } else {
+                    format!("{} ({})", intent.title, intent.keys.join("+"))
+                }
+            })
+            .collect()
     }
 }
 
@@ -855,7 +1025,7 @@ impl Router {
 fn route_button(button: &Button, context: &ContextSnapshot) -> Option<IntentMatch> {
     if let Some(tool) = button.tool.as_deref().filter(|t| !t.is_empty()) {
         if let [intent] = only(|intent| intent.tools.contains(&tool)).as_slice() {
-            let mut hit = answer(intent, context, None, None)?;
+            let mut hit = answer(intent, context, None, None, None)?;
             if hit.mode_ok {
                 hit.highlight = Highlight::Region {
                     area_type: "VIEW_3D".to_string(),
@@ -871,7 +1041,7 @@ fn route_button(button: &Button, context: &ContextSnapshot) -> Option<IntentMatc
         return None;
     }
     match only(|intent| intent.operators.contains(&operator.as_str())).as_slice() {
-        [intent] => answer(intent, context, None, None),
+        [intent] => answer(intent, context, None, None, None),
         _ => None,
     }
 }
@@ -1011,6 +1181,57 @@ fn keys_of(intent: &Intent) -> Vec<String> {
     intent.keys.iter().map(|key| key.to_string()).collect()
 }
 
+/// The first run of part words in the question: "middle ring", "bottom
+/// corners", "top".
+fn part_run(tokens: &[String]) -> Option<String> {
+    let is_part = |t: &String| PART_WORDS.contains(&t.as_str());
+    let start = tokens.iter().position(is_part)?;
+    let run: Vec<&str> = tokens[start..]
+        .iter()
+        .take_while(|t| is_part(t))
+        .map(String::as_str)
+        .collect();
+    Some(run.join(" "))
+}
+
+/// A direction word of the question: (axis key, sign of a typed number,
+/// the word).
+type Direction = (&'static str, &'static str, &'static str);
+
+const DIRECTIONS: &[Direction] = &[
+    ("Z", "", "up"),
+    ("Z", "-", "down"),
+    ("X", "-", "left"),
+    ("X", "", "right"),
+];
+
+fn direction_of(tokens: &[String]) -> Option<Direction> {
+    DIRECTIONS
+        .iter()
+        .find(|(_, _, word)| tokens.iter().any(|t| t == word))
+        .copied()
+}
+
+/// The hint added to an Edit Mode answer that asks for a selection when
+/// nothing is selected.
+const SELECT_HINT: &str = " To select: click, Shift+click to add, B to drag a box, A for all.";
+
+/// `true` when the snapshot shows no selected element (or no counts).
+fn nothing_selected(context: &ContextSnapshot) -> bool {
+    context
+        .edit_counts
+        .as_ref()
+        .is_none_or(|counts| counts.verts == 0 && counts.faces == 0 && counts.edges == 0)
+}
+
+/// `true` when the steps already name the keys ("press E", "Right-click").
+fn steps_name_keys(steps: &str, keys: &str) -> bool {
+    steps
+        .to_lowercase()
+        .contains(&format!("press {}", keys.to_lowercase()))
+        || (keys.len() > 1 && steps.contains(keys))
+}
+
 /// The steps for the matched phrase and the part word of the question.
 fn steps_for(intent: &Intent, variant: Option<&Variant>, part: Option<&str>) -> String {
     let part_steps = match variant {
@@ -1031,6 +1252,7 @@ fn answer(
     context: &ContextSnapshot,
     variant: Option<&Variant>,
     part: Option<&str>,
+    direction: Option<Direction>,
 ) -> Option<IntentMatch> {
     let mode = context.mode();
     if intent.mode == ModeNeed::EditMesh && is_other_edit_mode(mode) {
@@ -1042,19 +1264,28 @@ fn answer(
         ModeNeed::Object => *mode == Mode::Object,
         ModeNeed::EditMesh => *mode == Mode::EditMesh,
     };
-    let steps = steps_for(intent, variant, part);
+    let mut steps = match (direction, intent.direction_steps) {
+        (Some((axis, sign, dir)), Some(template)) => template
+            .replace("{axis}", axis)
+            .replace("{sign}", sign)
+            .replace("{dir}", dir),
+        _ => steps_for(intent, variant, part),
+    };
     if !mode_ok {
         return Some(wrong_mode(intent, context, &steps));
     }
-    let text = if intent.keys.is_empty() {
+    if intent.mode == ModeNeed::EditMesh
+        && steps.to_lowercase().contains("select")
+        && !steps.contains("Shift+click")
+        && nothing_selected(context)
+    {
+        steps.push_str(SELECT_HINT);
+    }
+    let keys = intent.keys.join("+");
+    let text = if keys.is_empty() || steps_name_keys(&steps, &keys) {
         format!("{}: {}", intent.title, steps)
     } else {
-        format!(
-            "{}: press {}. {}",
-            intent.title,
-            intent.keys.join("+"),
-            steps
-        )
+        format!("{}: press {}. {}", intent.title, keys, steps)
     };
     let highlight = match intent.show {
         Show::Key => Highlight::Key {

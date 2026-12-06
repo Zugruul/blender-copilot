@@ -214,6 +214,25 @@ fn cases() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
         ("make_point", "make it pointy", "sharp tip", o.clone()),
         ("shade_flat", "flat shading", "low poly look", o.clone()),
         (
+            "front_view",
+            "front view",
+            "look at it from the front",
+            o.clone(),
+        ),
+        ("select_part", "box select", "select the top", e.clone()),
+        (
+            "save_render",
+            "save the render",
+            "save the picture",
+            o.clone(),
+        ),
+        (
+            "save_file",
+            "save my work",
+            "how do I save the file",
+            o.clone(),
+        ),
+        (
             "subdivision_surface",
             "make the cube smoother",
             "add a subdivision surface",
