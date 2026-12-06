@@ -478,6 +478,178 @@ def v2_checks(core_path):
         print("v2 13 skipped: XAI_API_KEY not set")
 
 
+KEY_VARS = ("XAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+
+
+def _without_keys(run):
+    """Runs run() with a core started without the key variables, then restores
+    them and stops that core."""
+    ops = _ops()
+    saved = {k: os.environ.pop(k) for k in KEY_VARS if k in os.environ}
+    if ops.STATE.client is not None:
+        ops.STATE.client.stop()
+    try:
+        return run()
+    finally:
+        os.environ.update(saved)
+        if ops.STATE.client is not None:
+            ops.STATE.client.stop()
+
+
+def _prefs():
+    return bpy.context.preferences.addons[MODULE].preferences
+
+
+def ux_checks():
+    """The chat layout, Settings, providers, Listen and speech (voice/UX addendum)."""
+    ops = _ops()
+    sm = sys.modules[MODULE + ".settings_model"]
+    prefs_mod = sys.modules[MODULE + ".prefs"]
+
+    @check("ux 1: chat layout: answers above, input row, then tool row")
+    def _():
+        if not ops.STATE.messages:
+            ask(ROUTER_QUESTION)
+        calls = draw_panel()
+        flat = [value for _kind, value in calls]
+        want = ["copilot_question", "copilot.ask", "copilot.listen", "speak_answers",
+                "copilot.settings", "copilot.new_chat", "copilot.ask_here",
+                "copilot.clear_highlight"]
+        missing = [w for w in want if w not in flat]
+        expect(not missing, "missing {}: {}".format(missing, flat))
+        order = [flat.index(w) for w in want]
+        expect(order == sorted(order), "order {}".format(flat))
+        last_text = ops.STATE.messages[-1]["text"].split()[0]
+        first_answer = next(i for i, v in enumerate(flat) if isinstance(v, str)
+                            and v.startswith(last_text))
+        expect(first_answer < flat.index("copilot_question"), "answer below the input")
+        return " < ".join(want)
+
+    @check("ux 2: every provider shows 'key not set' without the key variables")
+    def _():
+        def run():
+            ops.STATE.status = None
+            with _override("VIEW_3D"):
+                ops._request_status(bpy.context)
+            pump()
+            return ops.STATE.status
+
+        status = _without_keys(run)
+        expect(status is not None and status.get("type") == "status", "status {!r}".format(status))
+        lines = [t for t, _ok in sm.key_lines(status)]
+        want = ["{}: key not set ({})".format(label, var) for _p, label, var in sm.PROVIDERS]
+        expect(lines == want, "lines {}".format(lines))
+        return "; ".join(lines)
+
+    @check("ux 3: Settings: provider and model pickers, key status, setx help, no key field")
+    def _():
+        calls = []
+        fake = type("OpSelf", (), {"layout": CheckLayout(calls)})()
+        bpy.types.COPILOT_OT_settings.draw(fake, bpy.context)
+        props = [v for k, v in calls if k == "prop"]
+        labels = [v for k, v in calls if k == "label"]
+        for name in ("provider", "model_xai", "core_path", "stt_model", "mic_device",
+                     "speak_answers", "tts_voice", "tts_rate"):
+            expect(name in props, "no {} in {}".format(name, props))
+        expect(not [p for p in props if "key" in p.lower()], "key field in {}".format(props))
+        expect(any("setx XAI_API_KEY" in t for t in labels), "no setx help: {}".format(labels))
+        expect("settings" in dir(bpy.ops.copilot), "no Settings operator")
+        p = _prefs()
+        for provider in sm.MODELS:
+            p.provider = provider
+            calls.clear()
+            bpy.types.COPILOT_OT_settings.draw(fake, bpy.context)
+            expect(("prop", "model_" + provider) in calls, "no model picker for " + provider)
+        p.provider = "xai"
+        return "{} props, {} labels".format(len(props), len(labels))
+
+    @check("ux 4: the chosen provider reaches the core (no-key text names it)")
+    def _():
+        p = _prefs()
+        p.provider = "anthropic"
+        p.model_anthropic = "claude-sonnet-5-5"
+        try:
+            answer = _without_keys(lambda: ask("write me a haiku about blender"))
+        finally:
+            p.provider = "xai"
+        expect(answer["role"] == "error", "role {!r}".format(answer["role"]))
+        expect("ANTHROPIC_API_KEY" in answer["text"], "text {!r}".format(answer["text"]))
+        expect("setx" in answer["text"], "no setx in {!r}".format(answer["text"]))
+        return answer["text"][:120]
+
+    @check("ux 5: Listen without ffmpeg shows a clear message; typing still works")
+    def _():
+        p = _prefs()
+        p.ffmpeg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-ffmpeg.exe")
+        before = len(ops.STATE.messages)
+        try:
+            with _override("VIEW_3D"):
+                result = bpy.ops.copilot.listen()
+            expect(result == {"FINISHED"}, "listen returned {}".format(result))
+            expect(ops.STATE.listen == "starting", "listen {!r}".format(ops.STATE.listen))
+            pump()
+        finally:
+            p.ffmpeg_path = ""
+        new = ops.STATE.messages[before:]
+        expect(ops.STATE.listen == "idle", "listen {!r}".format(ops.STATE.listen))
+        expect(len(new) == 1 and new[0]["role"] == "error", "messages {}".format(new))
+        expect("ffmpeg" in new[0]["text"] and "type" in new[0]["text"], new[0]["text"])
+        answer = ask(ROUTER_QUESTION)
+        expect(answer["role"] == "copilot", "typing after Listen: {}".format(answer))
+        return new[0]["text"]
+
+    @check("ux 6: speech toggle: an answer is spoken, turning it off stops it")
+    def _():
+        p = _prefs()
+        p.speak_answers = True
+        before = len(ops.STATE.messages)
+        try:
+            bpy.context.window_manager.copilot_question = ROUTER_QUESTION
+            with _override("VIEW_3D"):
+                expect(bpy.ops.copilot.ask() == {"FINISHED"}, "ask failed")
+            client = ops.STATE.client
+            deadline = time.monotonic() + ROUTER_TIMEOUT_S
+            while time.monotonic() < deadline and client.pending(kinds=("ask",)):
+                for event in client.poll():
+                    ops._handle(event)
+                time.sleep(0.02)
+            for event in client.poll():
+                ops._handle(event)
+            speak_id = ops.STATE.speak_id
+            if speak_id is None:
+                pump()
+                last = ops.STATE.messages[-1]
+                expect(len(ops.STATE.messages) > before + 1, "no answer")
+                expect(last["role"] == "error" and "Speech output" in last["text"],
+                       "no speech and no message: {}".format(last))
+                return "no TTS engine here: {}".format(last["text"])
+            expect(client.kind(speak_id) == "speak", "request {!r}".format(client.kind(speak_id)))
+        finally:
+            p.speak_answers = False
+        expect(ops.STATE.speak_id is None, "speech not stopped by the toggle")
+        pump(timeout_s=15.0)
+        return "speak #{} sent, stopped by the toggle".format(speak_id)
+
+    @check("ux 7: transcribe file mode reports a missing whisper-cli")
+    def _():
+        client = ops.STATE.client
+        p = _prefs()
+        p.whisper_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-whisper.exe")
+        try:
+            stt = sm.stt_options(prefs_mod.settings(bpy.context))
+        finally:
+            p.whisper_path = ""
+        request_id = client.transcribe(os.path.abspath(__file__), stt)
+        deadline = time.monotonic() + ROUTER_TIMEOUT_S
+        events = []
+        while time.monotonic() < deadline and not events:
+            events = [e for e in client.poll() if e["id"] == request_id]
+            time.sleep(0.02)
+        expect(events and events[0]["reply"].get("code") == "stt_unavailable",
+               "events {}".format(events))
+        return events[0]["reply"]["text"]
+
+
 def main():
     args = parse_args()
     user_scripts = os.environ.get("BLENDER_USER_SCRIPTS", "")
@@ -509,10 +681,12 @@ def main():
         for name in ("COPILOT_OT_ask", "COPILOT_OT_show_me", "COPILOT_OT_clear_highlight",
                      "COPILOT_OT_ask_here", "COPILOT_OT_explain_button", "COPILOT_OT_new_chat",
                      "COPILOT_OT_guide_back", "COPILOT_OT_guide_next", "COPILOT_OT_guide_stop",
-                     "VIEW3D_PT_copilot"):
+                     "COPILOT_OT_listen", "COPILOT_OT_settings", "COPILOT_OT_refresh_status",
+                     "COPILOT_OT_list_voices", "VIEW3D_PT_copilot"):
             expect(hasattr(bpy.types, name), "bpy.types.{} is missing".format(name))
         for op in ("ask", "show_me", "clear_highlight", "ask_here", "explain_button", "new_chat",
-                   "guide_back", "guide_next", "guide_stop"):
+                   "guide_back", "guide_next", "guide_stop", "listen", "settings",
+                   "refresh_status", "list_voices"):
             expect(op in dir(bpy.ops.copilot), "bpy.ops.copilot.{} is missing".format(op))
         expect(bpy.types.VIEW3D_PT_copilot.bl_category == "Copilot", "panel tab is not Copilot")
         prefs = bpy.context.preferences.addons[MODULE].preferences
@@ -619,6 +793,7 @@ def main():
         print("LLM skipped: XAI_API_KEY not set")
 
     v2_checks(core_path)
+    ux_checks()
 
     @check("disable addon")
     def _():
