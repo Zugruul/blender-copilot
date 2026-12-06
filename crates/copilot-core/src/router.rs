@@ -47,6 +47,12 @@ const TARGET_WORDS: &[&str] = &[
     "scene",
     "scenes",
     "animation",
+    "shade",
+    "shading",
+    "normal",
+    "normals",
+    "brush",
+    "brushes",
 ];
 
 /// The mode an intent needs.
@@ -314,8 +320,6 @@ const INTENTS: &[Intent] = &[
         title: "Subdivision Surface",
         phrases: &[
             "smoother",
-            "smooth",
-            "smoothen",
             "subdivision surface",
             "subdivision surface modifier",
             "subsurf",
