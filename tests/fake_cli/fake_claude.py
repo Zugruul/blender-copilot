@@ -21,6 +21,10 @@ Modes:
   tools         system/init has a tool, so the session is not locked down
   signed_out    `auth status --json` says loggedIn false
   no_exit       a summary (--output-format json) run never ends
+  crash_second  the first process exits with code 3 in its second turn
+
+--summary-delay S makes a summary run wait S seconds. Before each result the
+log gets {"sent_result": N}.
 """
 
 import json
@@ -36,7 +40,8 @@ BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL
 
 
 def parse(argv):
-    opts = {"log": None, "mode": "normal", "first": 0.0, "gap": 0.0, "deltas": 3}
+    opts = {"log": None, "mode": "normal", "first": 0.0, "gap": 0.0, "deltas": 3,
+            "summary-delay": 0.0}
     rest = []
     i = 0
     while i < len(argv):
@@ -45,7 +50,7 @@ def parse(argv):
             rest = argv[i + 1:]
             break
         key = arg.lstrip("-")
-        if key in ("first", "gap"):
+        if key in ("first", "gap", "summary-delay"):
             opts[key] = float(argv[i + 1])
         elif key == "deltas":
             opts[key] = int(argv[i + 1])
@@ -98,6 +103,8 @@ def summary_run():
     log({"summary_stdin": text, "system_file": flag_value("--system-prompt-file")})
     if OPTS["mode"] == "no_exit":
         time.sleep(60)
+    if OPTS["summary-delay"]:
+        time.sleep(OPTS["summary-delay"])
     send({"type": "result", "subtype": "success", "is_error": False,
           "result": "SUMMARY of {} chars".format(len(text)),
           "usage": {"input_tokens": 50, "output_tokens": 10}, "total_cost_usd": 0.001})
@@ -183,6 +190,10 @@ def main():
                 break
             if OPTS["mode"] == "crash":
                 sys.exit(3)
+            marker = (OPTS["log"] or "fake") + ".crashed"
+            if OPTS["mode"] == "crash_second" and turn == 2 and not os.path.exists(marker):
+                open(marker, "w").close()
+                sys.exit(3)
             send({"type": "stream_event", "event": {
                 "type": "content_block_delta", "index": 0,
                 "delta": {"type": "text_delta", "text": piece}}})
@@ -197,6 +208,7 @@ def main():
         stopped = interrupted.is_set()
         total_cost += 0.002
         error = OPTS["mode"] == "error_result"
+        log({"sent_result": turn})
         send({"type": "result", "subtype": "error_during_execution" if error else "success",
               "is_error": error, "result": "".join(sent),
               "usage": {"input_tokens": 600 + 10 * turn, "cache_read_input_tokens": 100,

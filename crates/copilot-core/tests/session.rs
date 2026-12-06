@@ -24,6 +24,7 @@ fn reply(d: Dispatch) -> Value {
         Dispatch::Reply(r) => serde_json::to_value(r).unwrap(),
         Dispatch::Llm(job) => panic!("expected a reply, got the LLM for {:?}", job.question),
         Dispatch::Voice(job) => panic!("expected a reply, got {job:?}"),
+        Dispatch::Task(task) => panic!("expected a reply, got {task:?}"),
     }
 }
 
@@ -51,7 +52,7 @@ fn router_answers_are_stored_and_reported() {
     let s = with_key();
     let v = reply(dispatch(&s, &ask_line(1, "how do I extrude", "EDIT_MESH")));
     assert_eq!(v["memory"]["turns"], 1);
-    assert_eq!(v["memory"]["budget"], 1200);
+    assert_eq!(v["memory"]["budget"], 6000);
     let v = reply(dispatch(&s, &ask_line(2, "how do I bevel", "EDIT_MESH")));
     assert_eq!(v["memory"]["turns"], 2);
     assert!(v["memory"]["tokens"].as_u64().unwrap() > 0);

@@ -23,6 +23,9 @@ Modes:
   stall            one delta, then nothing for the turn
   crash            exits in the middle of the first turn
   handshake_fail   exits at initialize (so the core uses `codex exec`)
+
+--warm S delays the initialize reply by S seconds. Before each turn/completed
+the log gets {"sent_completed": N}.
 """
 
 import json
@@ -37,7 +40,8 @@ BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL
 
 
 def parse(argv):
-    opts = {"log": None, "mode": "normal", "first": 0.0, "gap": 0.0, "deltas": 3}
+    opts = {"log": None, "mode": "normal", "first": 0.0, "gap": 0.0, "deltas": 3,
+            "warm": 0.0}
     rest = []
     i = 0
     while i < len(argv):
@@ -46,7 +50,7 @@ def parse(argv):
             rest = argv[i + 1:]
             break
         key = arg.lstrip("-")
-        if key in ("first", "gap"):
+        if key in ("first", "gap", "warm"):
             opts[key] = float(argv[i + 1])
         elif key == "deltas":
             opts[key] = int(argv[i + 1])
@@ -222,6 +226,7 @@ def app_server():
             "threadId": thread_id, "turnId": turn_id,
             "tokenUsage": {"last": {"inputTokens": 5000 + 100 * n, "cachedInputTokens": 0,
                                     "outputTokens": 20}}}})
+        log({"sent_completed": n})
         send({"method": "turn/completed", "params": {
             "threadId": thread_id, "turn": {"id": turn_id, "status": status}}})
 
@@ -237,6 +242,8 @@ def app_server():
         if method == "initialize":
             if MODE == "handshake_fail":
                 sys.exit(4)
+            if OPTS["warm"]:
+                time.sleep(OPTS["warm"])
             result(msg, {"userAgent": "codex_fake/0.173.0"})
         elif method == "initialized":
             pass
