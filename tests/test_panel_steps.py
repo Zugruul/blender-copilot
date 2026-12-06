@@ -369,3 +369,14 @@ class AmountIsNoKeyTest(unittest.TestCase):
         self.assertEqual(pm.key_caps("Press Alt+A, then 3"),
                          [["EVENT_ALT", "EVENT_A"], ["EVENT_THREEKEY"]])
         self.assertEqual(pm.key_caps("Press G, then X"), [["EVENT_G"], ["EVENT_X"]])
+
+
+class StepPrefixTest(unittest.TestCase):
+    """Review 1 finding 7: an icon or key-cap slot is 20 px at scale 1, which
+    is 20 / 6.0 characters of the measured text width."""
+
+    def test_the_prefix_counts_icon_slots_in_characters(self):
+        view = {"kind": "EDITMODE_HLT", "caps": [["EVENT_ALT", "EVENT_A"]], "text": "x"}
+        # "1. " is 3 characters; kind 1 slot, Alt 2 slots, A 1 slot: 4 slots.
+        self.assertEqual(pm.step_prefix(1, view), 3 + 14)
+        self.assertEqual(pm.step_prefix(None, {"kind": None, "caps": [], "text": "x"}), 0)

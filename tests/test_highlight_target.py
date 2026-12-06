@@ -108,6 +108,17 @@ class PanelWrapWidthTest(unittest.TestCase):
         self.assertLessEqual(width, 30)
         self.assertGreaterEqual(width, 20)
 
+    def test_the_width_comes_from_the_v9_measure(self):
+        # Review 1 finding 7. Measured on Windows (Blender 4.5.17, widget font
+        # 11 pt): real answer text is at most 5.66 px a character at scale 1;
+        # an icon label line has 289 px of a 420 px sidebar at 150 %.
+        self.assertEqual(panel_wrap_width(_context(420, 1.0, 1.5)), 32)
+        self.assertEqual(panel_wrap_width(_context(280, 1.0, 1.0)), 32)
+        for region, scale in ((420, 1.5), (280, 1.0), (300, 1.5), (600, 1.0)):
+            chars = panel_wrap_width(_context(region, 1.0, scale))
+            usable = region - 87 * scale
+            self.assertLessEqual(chars * 5.66 * scale, usable, (region, scale))
+
     def test_a_larger_scale_gives_fewer_characters(self):
         self.assertLess(panel_wrap_width(_context(400, 1.0, 2.0)),
                         panel_wrap_width(_context(400, 1.0, 1.0)))
