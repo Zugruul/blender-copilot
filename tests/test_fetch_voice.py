@@ -86,6 +86,46 @@ class FetchVoiceTest(unittest.TestCase):
         fetch_voice.extract_zip(archive, out, only=("bin/ffmpeg.exe",), flatten=True)
         self.assertEqual(os.listdir(out), ["ffmpeg.exe"])
 
+    def _tar(self, members):
+        """members: (name, kind, data_or_target) with kind "file" or "link"."""
+        import tarfile
+        path = os.path.join(self.tmp, "w.tar.gz")
+        with tarfile.open(path, "w:gz") as t:
+            for name, kind, value in members:
+                info = tarfile.TarInfo(name)
+                if kind == "link":
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = value
+                    t.addfile(info)
+                else:
+                    info.size = len(value)
+                    info.mode = 0o755
+                    t.addfile(info, io.BytesIO(value))
+        return path
+
+    def test_tar_keeps_relative_links_and_strips_the_top_folder(self):
+        archive = self._tar([
+            ("whisper-bin-ubuntu-x64/whisper-cli", "file", b"elf"),
+            ("whisper-bin-ubuntu-x64/libwhisper.so.1.9.6", "file", b"so"),
+            ("whisper-bin-ubuntu-x64/libwhisper.so.1", "link", "libwhisper.so.1.9.6"),
+        ])
+        out = os.path.join(self.tmp, "whisper")
+        fetch_voice.extract_tar(archive, out, strip_top=True)
+        self.assertTrue(os.path.isfile(os.path.join(out, "whisper-cli")))
+        link = os.path.join(out, "libwhisper.so.1")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.readlink(link), "libwhisper.so.1.9.6")
+        with open(link, "rb") as f:
+            self.assertEqual(f.read(), b"so")
+
+    def test_tar_refuses_links_that_leave_the_folder(self):
+        for target in ("../outside", "/etc/passwd", "sub/../../x"):
+            archive = self._tar([("top/a", "file", b"a"), ("top/bad", "link", target)])
+            out = os.path.join(self.tmp, "out-" + str(abs(hash(target))))
+            with self.assertRaises(fetch_voice.UnsafeArchive, msg=target):
+                fetch_voice.extract_tar(archive, out, strip_top=True)
+            self.assertFalse(os.path.exists(out), target)
+
     def test_the_plan_for_each_platform(self):
         win = [name for name, _ in fetch_voice.plan("windows", "base.en", ffmpeg=True)]
         self.assertEqual(win, ["whisper-windows", "model-base.en", "ffmpeg-windows"])
