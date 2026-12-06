@@ -582,6 +582,22 @@ class VoiceUiTest(unittest.TestCase):
         kw["set"](p, 0)
         self.assertEqual(p.tts_voice, "")
 
+    def test_the_kept_voice_items_are_not_replaced_by_get_set_or_an_equal_list(self):
+        # Review 1 finding 5: Blender keeps pointers into the last items list.
+        kw = [c.kwargs for c in self.bpy.props.EnumProperty.call_args_list
+              if c.kwargs.get("name") == "Voice"][0]
+        self.ops.STATE.voices = ["Zira", "David"]
+        p = types.SimpleNamespace(tts_voice="Hazel")
+        kept = kw["items"](p, None)
+        self.assertIs(self.ops.STATE.voice_items, kept)
+        kw["get"](p)
+        self.assertIs(self.ops.STATE.voice_items, kept)
+        self.assertIs(kw["items"](p, None), kept)
+        kw["set"](p, 1)
+        self.assertEqual(p.tts_voice, "Zira")
+        self.ops.STATE.voices = ["Zira", "David", "Maria"]
+        self.assertIsNot(kw["items"](p, None), kept)
+
     def test_speech_falls_back_to_the_default_when_the_voice_is_gone(self):
         self.settings.update(speak_answers=True, tts_voice="Hazel")
         self.ops.STATE.voices = ["Zira", "David"]
