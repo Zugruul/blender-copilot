@@ -321,6 +321,13 @@ class VoiceUiTest(unittest.TestCase):
         spoken = [c.args[0] for c in self.client.speak.call_args_list] + self.ops.STATE.speech
         self.assertEqual(spoken, ["Press E."])
 
+    def test_an_answer_that_starts_a_guide_names_it(self):
+        guide = {"id": "g7", "title": "q", "step": 1, "total": 2,
+                 "steps": [{"text": "Press Tab."}, {"text": "Press 3."}]}
+        with mock.patch.object(self.ops, "_guide_snapshot", return_value={}):
+            self.ops._handle(self._answer(text="1. Press Tab.\n2. Press 3.", guide=guide))
+        self.assertEqual(self.ops.STATE.messages[-1]["guide"], "g7")
+
     def test_the_listen_tooltip_says_the_state(self):
         texts = set()
         for listen in ("idle", "starting", "listening", "transcribing"):

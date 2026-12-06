@@ -191,3 +191,23 @@ class StopSpeechTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuideAnswerFoldTest(unittest.TestCase):
+    TEXT = "1. Hover over the 3D Viewport.\n2. Press Tab to enter Edit Mode.\n3. Press 3."
+
+    def test_the_answer_that_started_the_running_guide_folds_to_one_line(self):
+        guide = dict(GUIDE, id="g7")
+        entry = dict(_msg("copilot", self.TEXT, meta="LLM haiku · 6.5 s"), guide="g7")
+        rows = pm.rows(_view(guide=guide, messages=[_msg("you", "q"), entry]), 40)
+        answer = rows[[r[0] for r in rows].index("head"):]
+        self.assertFalse([r for r in answer if r[0] == "step"], answer)
+        self.assertIn(("text", pm.IN_GUIDE, "LIGHT"), answer)
+        self.assertIn(("meta", "LLM haiku · 6.5 s"), answer)
+
+    def test_after_the_guide_or_for_another_answer_the_steps_show(self):
+        entry = dict(_msg("copilot", self.TEXT), guide="g7")
+        rows = pm.rows(_view(messages=[_msg("you", "q"), entry]), 40)
+        self.assertEqual(len(_steps(rows)), 3)
+        rows = pm.rows(_view(guide=dict(GUIDE, id="g8"), messages=[_msg("you", "q"), entry]), 40)
+        self.assertEqual(len([s for s in _steps(rows) if s["state"] == "plain"]), 3)
