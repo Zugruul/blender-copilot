@@ -31,7 +31,10 @@ class FakeLayout:
         self.alignment = "EXPAND"
 
     def _child(self, *args, **kwargs):
-        return FakeLayout(self.log, self.kwargs)
+        child = FakeLayout(self.log, self.kwargs)
+        # A nested row sits where its parent row puts it.
+        child.alignment = self.alignment
+        return child
 
     row = column = box = split = _child
 

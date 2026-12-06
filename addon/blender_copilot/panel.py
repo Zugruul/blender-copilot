@@ -38,9 +38,6 @@ def _asks(state):
 
 
 def _button(layout, item, p):
-    if item["kind"] == "spacer":
-        layout.separator_spacer()
-        return
     if item["kind"] == "prop":
         if p is not None:
             layout.prop(p, item["name"], text="", icon=item["icon"],
@@ -52,14 +49,28 @@ def _button(layout, item, p):
     sub.operator(item["name"], text="", icon=item["icon"])
 
 
+def _draw_toolbar(layout, items, p):
+    """The buttons before the spacer item at the left, the rest at the right.
+    No separator_spacer(): in a sidebar panel it breaks the rows after it."""
+    line = layout.row()
+    left = line.row(align=True)
+    left.alignment = "LEFT"
+    right = line.row(align=True)
+    right.alignment = "RIGHT"
+    group = left
+    for item in items:
+        if item["kind"] == "spacer":
+            group = right
+        else:
+            _button(group, item, p)
+
+
 def _draw_rows(layout, rows, wm, p):
     target = layout
     for row in rows:
         kind = row[0]
         if kind == "toolbar":
-            line = layout.row(align=True)
-            for item in row[1]:
-                _button(line, item, p)
+            _draw_toolbar(layout, row[1], p)
         elif kind == "input":
             line = layout.row(align=True)
             line.prop(wm, "copilot_question", text="")
