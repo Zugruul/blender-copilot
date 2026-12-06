@@ -11,6 +11,7 @@ from . import panel_model as pm
 from .highlight_target import panel_wrap_width, wrap_text
 
 PARENT = "VIEW3D_PT_copilot"
+WIDE_CAP_ROOM = 1.6
 
 
 def _shown_session(state):
@@ -86,6 +87,9 @@ def _draw_step(target, step):
             line.separator(factor=0.6)
         for cap in group:
             line.label(text="", icon=cap)
+            if pm.cap_width(cap) > 1:
+                # Blender draws this cap wider than its icon slot.
+                line.separator(factor=WIDE_CAP_ROOM)
     if step["text"]:
         line.label(text=step["text"])
     return col

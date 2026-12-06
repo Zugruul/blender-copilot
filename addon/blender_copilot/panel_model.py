@@ -187,6 +187,20 @@ _NAMED = {
 _DIGITS = ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"]
 
 
+_NARROW_NAMED = {"EVENT_SHIFT", "EVENT_TAB", "EVENT_RETURN", "EVENT_OS", "EVENT_BACKSPACE",
+                 "EVENT_LEFT_ARROW", "EVENT_RIGHT_ARROW", "EVENT_UP_ARROW", "EVENT_DOWN_ARROW"}
+
+
+def cap_width(icon):
+    """2 for a key cap that Blender draws with text (Alt, Ctrl, Esc, F12,
+    numpad keys), which is wider than its icon slot; 1 for a letter, a digit
+    or a glyph cap."""
+    name = icon[len("EVENT_"):] if icon.startswith("EVENT_") else icon
+    if len(name) == 1 or name.endswith("KEY") and name != "SPACEKEY" or icon in _NARROW_NAMED:
+        return 1
+    return 2
+
+
 def key_icon(key):
     """The Blender key-cap icon of a key name ("A", "3", "Tab", "Numpad 1")."""
     name = key.replace(" ", "").upper()
@@ -295,7 +309,7 @@ def step_view(text, highlight=None):
 def _step_rows(n, view, width, state="plain"):
     """A step row, then the rest of its text as indented lines."""
     prefix = (3 if n is not None else 0) + (3 if view["kind"] else 0) \
-        + 3 * sum(len(group) for group in view["caps"])
+        + 3 * sum(cap_width(cap) for group in view["caps"] for cap in group)
     lines = wrap_text(view["text"], max(width - prefix, 10)) if view["text"] else []
     first = lines[0] if lines else ""
     rest = " ".join(lines[1:])
