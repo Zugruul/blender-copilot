@@ -390,7 +390,7 @@ fn tab_hint_only_for_a_mesh() {
         assert!(!hit.mode_ok);
         assert!(
             hit.text
-                .contains("Select a mesh object first, then press Tab"),
+                .contains("1. Select a mesh object first.\n2. Press Tab"),
             "{}",
             hit.text
         );
