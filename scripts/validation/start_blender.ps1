@@ -5,15 +5,20 @@
 .DESCRIPTION
   Validation helper only. Blender gets its own user folder (BLENDER_USER_RESOURCES,
   BLENDER_USER_SCRIPTS, BLENDER_USER_CONFIG under -UserDir), so the real
-  Blender config of this Windows user is never read or changed. XAI_API_KEY is
-  removed from the Blender process, so the no-key path is what runs.
+  Blender config of this Windows user is never read or changed. The key and
+  endpoint variables that the core knows (crates/copilot-core/src/backend/mod.rs,
+  SECRET_VARS and SUBSCRIPTION_ENV_DENY) are removed from the Blender process,
+  so none of them reaches the core. -VoiceDir sets BLENDER_COPILOT_VOICE_DIR.
+  -Python gives a script to `blender --python`.
 
-  start_blender.ps1 -Blender <blender.exe> -UserDir <folder> [-Fresh]
+  start_blender.ps1 -Blender <blender.exe> -UserDir <folder> [-Fresh] [-VoiceDir <folder>] [-Python <script>]
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Blender,
   [Parameter(Mandatory = $true)][string]$UserDir,
-  [switch]$Fresh
+  [switch]$Fresh,
+  [string]$VoiceDir,
+  [string]$Python
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,7 +34,20 @@ New-Item -ItemType Directory -Force -Path "$UserDir\scripts", "$UserDir\config" 
 $env:BLENDER_USER_RESOURCES = $UserDir
 $env:BLENDER_USER_SCRIPTS = "$UserDir\scripts"
 $env:BLENDER_USER_CONFIG = "$UserDir\config"
-Remove-Item Env:XAI_API_KEY -ErrorAction SilentlyContinue
+$keyVars = 'XAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+  'OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL'
+foreach ($key in $keyVars) {
+  Remove-Item "Env:$key" -ErrorAction SilentlyContinue
+}
+if ($VoiceDir) { $env:BLENDER_COPILOT_VOICE_DIR = $VoiceDir }
 
-$p = Start-Process -FilePath $Blender -WindowStyle Maximized -PassThru
+$blenderArgs = @()
+# Start-Process joins -ArgumentList with spaces and does not quote: quote the path.
+if ($Python) { $blenderArgs = @('--python', "`"$Python`"") }
+if ($blenderArgs.Count -gt 0) {
+  $p = Start-Process -FilePath $Blender -ArgumentList $blenderArgs -WindowStyle Maximized -PassThru
+} else {
+  $p = Start-Process -FilePath $Blender -WindowStyle Maximized -PassThru
+}
 Write-Output "Blender pid $($p.Id)"

@@ -17,6 +17,8 @@
   win_gui.ps1 type <text>                   types the text literally
   win_gui.ps1 focus                         brings the Blender window to the front
   win_gui.ps1 rect                          prints the Blender window rectangle
+  win_gui.ps1 place <x,y,w,h>               restores the Blender window and moves it there
+  win_gui.ps1 play <file.wav>               plays a WAV on the speakers and waits for its end
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)][string]$Command,
@@ -38,6 +40,7 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
 '@
@@ -92,6 +95,14 @@ switch ($Command) {
     [void][U32]::ShowWindow($h, 3)  # SW_MAXIMIZE
     [void][U32]::SetForegroundWindow($h)
   }
+  'place' {
+    $h = Get-BlenderWindow
+    [void][U32]::ShowWindow($h, 9)  # SW_RESTORE
+    $xywh = $A.Split(',')
+    [void][U32]::MoveWindow($h, [int]$xywh[0], [int]$xywh[1], [int]$xywh[2], [int]$xywh[3], $true)
+    [void][U32]::SetForegroundWindow($h)
+  }
+  'play' { (New-Object System.Media.SoundPlayer $A).PlaySync() }
   'move' { [void][U32]::SetCursorPos([int]$A, [int]$B) }
   'click' {
     [void][U32]::SetCursorPos([int]$A, [int]$B)
