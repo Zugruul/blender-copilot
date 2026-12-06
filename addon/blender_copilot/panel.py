@@ -112,7 +112,8 @@ def _draw_rows(layout, rows, wm, p):
             line = box.row(align=True)
             for item in row[1]:
                 _button(line, item, p)
-            target = layout
+            # The done steps come under the buttons, still in the guide box.
+            target = box.column(align=True)
         elif kind == "head":
             target = layout.box().column(align=True)
             line = target.row(align=True)
