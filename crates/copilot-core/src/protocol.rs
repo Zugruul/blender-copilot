@@ -9,7 +9,10 @@
 //! - `{"type":"progress","id":3,"guide":"g1","context":{...}}`
 //! - `{"type":"guide_goto","id":4,"guide":"g1","step":2,"context":{...}}`
 //! - `{"type":"guide_cancel","id":5,"guide":"g1"}`
-//! - `{"type":"status","id":6}`: the providers with their key state.
+//! - `{"type":"status","id":6}`: the providers with their key state, and
+//!   whether voice in and out can run.
+//! - Voice: `listen_start`, `listen_stop`, `listen_cancel`, `transcribe`
+//!   (a WAV file), `speak`, `speak_stop`, `voices`; see [`crate::voice`].
 //!
 //! An ask may name the LLM: `"llm":{"provider":"anthropic","model":"..."}`.
 //!
@@ -31,6 +34,9 @@ use crate::llm::{KeySource, LlmAnswer, LlmChoice};
 use crate::memory::Turn;
 use crate::provider::ProviderId;
 use crate::session::Session;
+use crate::voice::stt::SttOptions;
+use crate::voice::tts::TtsOptions;
+use crate::voice::{EngineStatus, VoiceJob};
 
 /// The protocol version of this core. The v2 addon accepts only this one.
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -55,11 +61,66 @@ pub enum Request {
         #[serde(default)]
         llm: Option<LlmField>,
     },
-    /// The providers with their key state, for the Settings panel.
+    /// The providers with their key state and the voice engines, for the
+    /// Settings panel.
     Status {
         /// The request id.
         #[serde(default)]
         id: Option<u64>,
+        /// The STT settings to check.
+        #[serde(default)]
+        stt: SttOptions,
+    },
+    /// Start recording the microphone.
+    ListenStart {
+        /// The request id.
+        id: u64,
+        /// The STT settings.
+        #[serde(default)]
+        stt: SttOptions,
+    },
+    /// Stop recording and transcribe.
+    ListenStop {
+        /// The request id.
+        id: u64,
+    },
+    /// Stop recording, no transcript.
+    ListenCancel {
+        /// The request id.
+        id: u64,
+    },
+    /// Transcribe an audio file (file input mode).
+    Transcribe {
+        /// The request id.
+        id: u64,
+        /// The audio file path.
+        file: String,
+        /// The STT settings.
+        #[serde(default)]
+        stt: SttOptions,
+    },
+    /// Speak an answer.
+    Speak {
+        /// The request id.
+        id: u64,
+        /// The answer text.
+        text: String,
+        /// The TTS settings.
+        #[serde(default)]
+        tts: TtsOptions,
+    },
+    /// Stop the speech.
+    SpeakStop {
+        /// The request id.
+        id: u64,
+    },
+    /// List the TTS voices.
+    Voices {
+        /// The request id.
+        id: u64,
+        /// The TTS settings.
+        #[serde(default)]
+        tts: TtsOptions,
     },
     /// A start-up check.
     Ping {
@@ -316,6 +377,56 @@ pub enum Response {
         id: Option<u64>,
         /// Every provider with its key state and models.
         providers: Vec<ProviderStatus>,
+        /// Whether voice input can run.
+        stt: EngineStatus,
+        /// Whether speech output can run.
+        tts: EngineStatus,
+    },
+    /// Recording started.
+    Listening {
+        /// The request id.
+        id: u64,
+    },
+    /// The text of a recording or a file.
+    Transcript {
+        /// The request id.
+        id: u64,
+        /// The text; empty when nothing was heard.
+        text: String,
+        /// The recording length, for a recording.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        audio_ms: Option<f64>,
+        /// Time from the request to the text.
+        latency_ms: f64,
+    },
+    /// The recording was dropped.
+    ListenCancelled {
+        /// The request id.
+        id: u64,
+    },
+    /// Speech started.
+    Speaking {
+        /// The request id.
+        id: u64,
+    },
+    /// Speech ended.
+    Spoken {
+        /// The speak request id.
+        id: u64,
+        /// `true` when a stop or a new speak ended it.
+        cancelled: bool,
+    },
+    /// The reply to a speak stop.
+    SpeakStopped {
+        /// The request id.
+        id: u64,
+    },
+    /// The TTS voices.
+    Voices {
+        /// The request id.
+        id: u64,
+        /// The voice names.
+        voices: Vec<String>,
     },
 }
 
@@ -348,6 +459,9 @@ pub enum Dispatch {
     /// Ask the LLM (on a worker thread), then write
     /// [`Session::finish_llm`]'s reply.
     Llm(LlmJob),
+    /// Run a voice job on a worker thread with
+    /// [`crate::voice::Voice::run`]; it writes one or more replies.
+    Voice(VoiceJob),
 }
 
 /// Handles one request line: router answers, pongs, guide steps and errors
@@ -381,10 +495,30 @@ pub fn dispatch(session: &Session, line: &str) -> Dispatch {
             protocol: PROTOCOL_VERSION,
             min_protocol: MIN_PROTOCOL,
         }),
-        Request::Status { id } => Dispatch::Reply(Response::Status {
-            id,
-            providers: session.provider_status(),
-        }),
+        Request::Status { id, stt } => {
+            let (stt, tts) = session.voice().status(&stt);
+            Dispatch::Reply(Response::Status {
+                id,
+                providers: session.provider_status(),
+                stt,
+                tts,
+            })
+        }
+        Request::ListenStart { id, stt } => Dispatch::Voice(VoiceJob::ListenStart { id, stt }),
+        Request::ListenStop { id } => Dispatch::Voice(VoiceJob::ListenStop { id }),
+        Request::ListenCancel { id } => {
+            session.voice().listen_cancel();
+            Dispatch::Reply(Response::ListenCancelled { id })
+        }
+        Request::Transcribe { id, file, stt } => {
+            Dispatch::Voice(VoiceJob::Transcribe { id, file, stt })
+        }
+        Request::Speak { id, text, tts } => Dispatch::Voice(VoiceJob::Speak { id, text, tts }),
+        Request::SpeakStop { id } => {
+            session.voice().speak_stop();
+            Dispatch::Reply(Response::SpeakStopped { id })
+        }
+        Request::Voices { id, tts } => Dispatch::Voice(VoiceJob::Voices { id, tts }),
         Request::Reset { id } => {
             session.reset();
             Dispatch::Reply(Response::ResetDone { id })

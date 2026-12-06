@@ -25,6 +25,7 @@ use crate::protocol::{
 };
 use crate::provider::ProviderId;
 use crate::router::Router;
+use crate::voice::{Voice, VoiceEnv};
 
 /// Words that mark a follow-up when they start the question.
 const FOLLOW_UP_WORDS: &[&str] = &["and", "but", "then", "also", "instead", "so"];
@@ -115,6 +116,7 @@ pub struct Session {
     router: Router,
     keys: KeySource,
     state: Mutex<State>,
+    voice: Voice,
 }
 
 impl fmt::Debug for Session {
@@ -135,11 +137,22 @@ impl Session {
     /// Creates a session. `keys` tells whether an API key is set; the key
     /// value is never kept here.
     pub fn new(keys: KeySource) -> Self {
+        Session::with_voice(keys, VoiceEnv::from_env())
+    }
+
+    /// Creates a session whose voice tools are looked up in `voice`.
+    pub fn with_voice(keys: KeySource, voice: VoiceEnv) -> Self {
         Session {
             router: Router::new(),
             keys,
             state: Mutex::new(State::default()),
+            voice: Voice::new(voice),
         }
+    }
+
+    /// The voice engine.
+    pub fn voice(&self) -> &Voice {
+        &self.voice
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

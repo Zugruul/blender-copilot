@@ -26,6 +26,20 @@ pub enum CoreError {
     BadRequest(String),
     /// A request line names a protocol version newer than this core's.
     BadVersion(u64),
+    /// A speech-to-text tool or the model is missing.
+    SttUnavailable(String),
+    /// No microphone could be recorded.
+    NoMicrophone(String),
+    /// Speech to text failed.
+    SttFailed(String),
+    /// whisper-cli ran longer than its time limit.
+    SttTimeout,
+    /// "Listen" while a recording runs.
+    ListenBusy,
+    /// The text-to-speech engine is missing.
+    TtsUnavailable(String),
+    /// Text to speech failed.
+    TtsFailed(String),
 }
 
 impl CoreError {
@@ -39,6 +53,13 @@ impl CoreError {
             CoreError::BadReply(_) => "bad_reply",
             CoreError::BadRequest(_) => "bad_request",
             CoreError::BadVersion(_) => "bad_version",
+            CoreError::SttUnavailable(_) => "stt_unavailable",
+            CoreError::NoMicrophone(_) => "no_microphone",
+            CoreError::SttFailed(_) => "stt_failed",
+            CoreError::SttTimeout => "stt_timeout",
+            CoreError::ListenBusy => "listen_busy",
+            CoreError::TtsUnavailable(_) => "tts_unavailable",
+            CoreError::TtsFailed(_) => "tts_failed",
         }
     }
 }
@@ -90,6 +111,32 @@ impl fmt::Display for CoreError {
                 "The addon speaks protocol {v}, this core only up to {}: rebuild copilot-cli.",
                 crate::protocol::PROTOCOL_VERSION
             ),
+            CoreError::SttUnavailable(detail) => {
+                write!(f, "Voice input is not ready: {detail} You can still type.")
+            }
+            CoreError::NoMicrophone(detail) => write!(
+                f,
+                "No microphone: {detail}. Check the device in Copilot Settings. You can still type."
+            ),
+            CoreError::SttFailed(detail) => {
+                write!(f, "Voice input failed: {detail}. You can still type.")
+            }
+            CoreError::SttTimeout => write!(
+                f,
+                "Voice input took over 60 s and was stopped. Try a shorter question or the \
+                 tiny.en model."
+            ),
+            CoreError::ListenBusy => write!(f, "Already listening: press Listen again to stop."),
+            CoreError::TtsUnavailable(detail) => write!(
+                f,
+                "Speech output is not ready: {detail}. Answers still show as text."
+            ),
+            CoreError::TtsFailed(detail) => {
+                write!(
+                    f,
+                    "Speech output failed: {detail}. Answers still show as text."
+                )
+            }
         }
     }
 }

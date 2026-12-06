@@ -4,8 +4,8 @@
 //! ([`context`]), the System 1 keyword router ([`router`]), the highlight
 //! contract ([`highlight`]), the LLM facade ([`llm`]) over the
 //! xAI, Anthropic and OpenAI clients ([`provider`]), latency and cost
-//! accounting ([`accounting`]) and the JSON-lines protocol to the Blender
-//! addon ([`protocol`]).
+//! accounting ([`accounting`]) the JSON-lines protocol to the Blender
+//! addon ([`protocol`]) and voice in and out as child processes ([`voice`]).
 //!
 //! Project rules, stricter than the Google Rust style guide: no `unsafe`, and
 //! no `unwrap`/`expect` in non-test code of this crate.
@@ -24,3 +24,4 @@ pub mod protocol;
 pub mod provider;
 pub mod router;
 pub mod session;
+pub mod voice;
