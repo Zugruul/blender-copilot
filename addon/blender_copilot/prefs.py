@@ -17,10 +17,16 @@ class CopilotPreferences(bpy.types.AddonPreferences):
         subtype="FILE_PATH",
         default="",
     )
+    pulse: bpy.props.BoolProperty(
+        name="Pulse",
+        description="Animate the highlight ring and outlines while they show",
+        default=True,
+    )
 
     def draw(self, context):
         layout = self.layout
         layout.prop(self, "core_path")
+        layout.prop(self, "pulse")
         layout.label(text="The API key comes only from the XAI_API_KEY environment variable.")
         layout.label(text="Without it, shortcut answers still work.")
 
@@ -39,3 +45,11 @@ def core_path(context):
 
 
 CLASSES = [CopilotPreferences]
+
+
+def pulse_enabled(context):
+    """The Pulse preference; on when the addon preferences cannot be read."""
+    addon = context.preferences.addons.get(__package__)
+    if addon is None:
+        return True
+    return bool(getattr(addon.preferences, "pulse", True))

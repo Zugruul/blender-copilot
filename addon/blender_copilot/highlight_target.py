@@ -40,8 +40,21 @@ EDITOR_NAMES = {
 }
 
 
+REGION_TYPES = ("HEADER", "TOOL_HEADER", "TOOLS", "UI", "WINDOW", "NAVIGATION_BAR")
+
+REGION_NAMES = {
+    "HEADER": "header",
+    "TOOL_HEADER": "tool settings bar",
+    "TOOLS": "toolbar",
+    "UI": "sidebar",
+    "WINDOW": "main region",
+    "NAVIGATION_BAR": "tab column",
+}
+
+
 def _empty():
-    return {"label": None, "status": None, "ring": False, "outline": None, "show_me_tab": None}
+    return {"label": None, "status": None, "ring": False, "outline": None, "show_me_tab": None,
+            "hover_area": False, "fallback": None}
 
 
 def _title(identifier):
@@ -76,14 +89,50 @@ def plan_highlight(highlight):
         plan["show_me_tab"] = tab
         name = TAB_NAMES.get(tab, _title(tab))
         plan["status"] = "Copilot: Properties editor > {} tab".format(name)
-        if tab in TAB_ICONS:
-            plan["status"] += " ({})".format(TAB_ICONS[tab])
+        icon = " ({})".format(TAB_ICONS[tab]) if tab in TAB_ICONS else ""
+        plan["status"] += icon
+        plan["fallback"] = (
+            "Look for the {} tab{} in the outlined tab column, or click Show me.".format(name, icon)
+        )
     elif kind == "editor":
         area_type = highlight.get("area_type")
         if not isinstance(area_type, str) or not area_type:
             return plan
         plan["outline"] = {"area_type": area_type, "region_type": "WINDOW"}
         plan["status"] = "Copilot: look at the " + EDITOR_NAMES.get(area_type, _title(area_type))
+    elif kind == "region":
+        return _plan_region(highlight, plan)
+    elif kind == "hover_area":
+        plan["hover_area"] = True
+        plan["status"] = "Copilot: look at the outlined area"
+    return plan
+
+
+def _plan_region(highlight, plan):
+    area_type = highlight.get("area_type")
+    region_type = highlight.get("region_type")
+    if not isinstance(area_type, str) or not area_type or region_type not in REGION_TYPES:
+        return plan
+    label = None
+    if "keys" in highlight:
+        label = _keys(highlight)
+        if label is None:
+            return plan
+    region_name = REGION_NAMES[region_type]
+    editor = EDITOR_NAMES.get(area_type, _title(area_type))
+    plan["outline"] = {"area_type": area_type, "region_type": region_type}
+    plan["label"] = label
+    plan["status"] = "Copilot: look at the outlined " + region_name
+    if label:
+        plan["status"] += ", press " + label
+    if region_type == "TOOLS":
+        plan["fallback"] = "The tool is in the outlined toolbar on the left (T shows it)"
+        plan["fallback"] += "; its key is {}.".format(label) if label else "."
+    elif region_type in ("HEADER", "TOOL_HEADER"):
+        plan["fallback"] = "Look for it in the outlined {} of the {}.".format(region_name, editor)
+    elif region_type == "UI":
+        plan["fallback"] = "Look for it in the outlined sidebar of the {} (N shows it).".format(
+            editor)
     return plan
 
 
