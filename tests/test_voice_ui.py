@@ -396,6 +396,22 @@ class VoiceUiTest(unittest.TestCase):
         self.assertEqual(log[alt + 1][0], "separator")
         self.assertEqual(log[alt + 3], ("icon", "EVENT_A"))
 
+    def test_caps_of_a_combo_never_overlap(self):
+        # Feedback 5: each text cap (Alt, Ctrl) gets room; a glyph cap (Shift) fits its slot.
+        for combo, wide in (("Alt+A", ["EVENT_ALT"]), ("Ctrl+Shift+Z", ["EVENT_CTRL"]),
+                            ("Shift+D", [])):
+            self.ops.STATE.messages = [
+                {"role": "you", "text": "q", "meta": "", "show_me_tab": None},
+                {"role": "copilot", "text": "1. Press {}.\n2. Press E.".format(combo),
+                 "meta": "", "show_me_tab": None}]
+            log = self._draw().log
+            caps = [i for i, (k, v) in enumerate(log) if k == "icon" and v.startswith("EVENT_")
+                    and v != "EVENT_E"]
+            self.assertEqual(len(caps), len(combo.split("+")), combo)
+            for i in caps:
+                room = log[i + 1][0] == "separator"
+                self.assertEqual(room, log[i][1] in wide, (combo, log[i][1]))
+
     def test_the_listen_tooltip_says_the_state(self):
         texts = set()
         for listen in ("idle", "starting", "listening", "transcribing"):
