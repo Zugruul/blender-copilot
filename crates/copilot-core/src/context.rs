@@ -190,7 +190,25 @@ pub struct Button {
     pub label: Option<String>,
 }
 
+/// The longest button description stored as a question.
+const MAX_DESCRIBE_CHARS: usize = 64;
+
 impl Button {
+    /// The question stored in memory for a button ask with an empty
+    /// question: "About the button: <label, else tool, else operator, else
+    /// prop>", at most 64 chars.
+    pub fn describe(&self) -> String {
+        let name = [&self.label, &self.tool, &self.operator, &self.prop]
+            .into_iter()
+            .filter_map(|field| field.as_deref().map(str::trim))
+            .find(|s| !s.is_empty());
+        let text = match name {
+            Some(name) => format!("About the button: {name}"),
+            None => "About the button".to_string(),
+        };
+        text.chars().take(MAX_DESCRIBE_CHARS).collect()
+    }
+
     /// `true` when the button names an operator, a tool or a label.
     pub fn is_readable(&self) -> bool {
         [&self.operator, &self.tool, &self.label]

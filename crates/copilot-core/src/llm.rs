@@ -324,7 +324,12 @@ pub fn chat_request(
     history: &[Turn],
 ) -> ChatRequest {
     let mut messages = Vec::with_capacity(history.len() * 2 + 1);
-    for turn in history {
+    // A blank question or answer would be an empty message, which some
+    // providers reject (Anthropic: HTTP 400); such a turn is left out.
+    for turn in history
+        .iter()
+        .filter(|t| !t.question.trim().is_empty() && !t.answer.trim().is_empty())
+    {
         messages.push(ChatMessage {
             role: Role::User,
             content: turn.question.clone(),

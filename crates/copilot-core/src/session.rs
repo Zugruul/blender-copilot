@@ -188,7 +188,7 @@ impl Session {
                 state.memory.insert(
                     seq,
                     Turn {
-                        question: question.clone(),
+                        question: remembered_question(&question, &context),
                         answer: remembered,
                     },
                 );
@@ -256,7 +256,7 @@ impl Session {
                     state.memory.insert(
                         job.ask_seq,
                         Turn {
-                            question: job.question,
+                            question: remembered_question(&job.question, &job.context),
                             answer: remembered,
                         },
                     );
@@ -358,4 +358,18 @@ fn no_key_response(
         );
     }
     response
+}
+
+/// The question a turn keeps: the asked text, or for a button ask with an
+/// empty question a text that names the button, so no turn is blank and a
+/// follow-up keeps its subject.
+fn remembered_question(question: &str, context: &ContextSnapshot) -> String {
+    if !question.trim().is_empty() {
+        return question.to_string();
+    }
+    context
+        .button
+        .as_ref()
+        .map(|b| b.describe())
+        .unwrap_or_else(|| "About this".to_string())
 }
