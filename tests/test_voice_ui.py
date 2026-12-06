@@ -418,8 +418,8 @@ class VoiceUiTest(unittest.TestCase):
             {"session": "s1", "state": "dead", "backend": {"provider": "xai", "access": "api"}},
             {"session": "s2", "state": "ready", "active": True,
              "backend": {"provider": "anthropic", "access": "cli"}}]
-        self.ops.STATE.totals = [{"provider": "anthropic", "answers": 1, "cost_usd": 0.0012,
-                                  "latency_ms": 6654.0}]
+        self.ops.STATE.totals = [{"provider": "anthropic", "access": "cli", "answers": 1,
+                                  "cost_usd": 0.0012, "latency_ms": 6654.0}]
         layout = FakeLayout()
         op = self.ops.COPILOT_OT_settings()
         op.layout = layout

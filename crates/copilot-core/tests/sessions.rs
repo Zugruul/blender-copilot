@@ -1197,3 +1197,40 @@ fn a_router_answer_never_waits_for_a_cli_check() {
     let v = reply(d);
     assert_eq!(v["source"], "router", "{v}");
 }
+
+// -- Session totals per provider and access (review 1 finding 1) -------------------
+
+#[test]
+fn a_cli_and_an_api_answer_of_one_provider_give_two_totals() {
+    let fake = Fake::new("claude", &[]);
+    let s = session(KeySource::Fixed(Some("k".into())));
+    configure(&s, claude_cfg(&fake));
+    run(&s, &claude_ask(1, "zzq one"));
+    let api = job(dispatch(&s, &ask_line(2, "zzq two", "anthropic", "api")));
+    assert!(!api.cli);
+    let answer = copilot_core::llm::LlmAnswer {
+        text: "two".into(),
+        highlight: copilot_core::highlight::Highlight::None,
+        provider: copilot_core::provider::ProviderId::Anthropic,
+        model: "claude-haiku-5-5".into(),
+        tokens: Default::default(),
+        cost_usd: Some(0.0123),
+        steps: None,
+    };
+    let v = to_value(s.finish_llm(api, Ok(answer), 300.0));
+    let totals = v["totals"].as_array().unwrap();
+    assert_eq!(totals.len(), 2, "{v}");
+    let cli = totals
+        .iter()
+        .find(|t| t["access"] == "cli")
+        .expect("cli total");
+    let api = totals
+        .iter()
+        .find(|t| t["access"] == "api")
+        .expect("api total");
+    assert_eq!(
+        (cli["provider"].as_str(), cli["answers"].as_u64()),
+        (Some("anthropic"), Some(1))
+    );
+    assert!((api["cost_usd"].as_f64().unwrap() - 0.0123).abs() < 1e-12);
+}

@@ -268,8 +268,10 @@ class HistoryTest(unittest.TestCase):
 class DetailsTest(unittest.TestCase):
     INFO = {"session": "s1", "label": "Claude Code · haiku", "state": "ready", "turns": 7,
             "backend": {"provider": "anthropic", "access": "cli"}}
-    TOTALS = [{"provider": "anthropic", "answers": 2, "cost_usd": 0.0024,
+    TOTALS = [{"provider": "anthropic", "access": "cli", "answers": 2, "cost_usd": 0.0024,
                "latency_ms": 2000.0}]
+    API = [{"provider": "anthropic", "access": "api", "answers": 2, "cost_usd": 0.0024,
+            "latency_ms": 2000.0}]
 
     def test_details_hold_the_session_line_memory_and_totals(self):
         lines = pm.details_lines(self.INFO, 70, {"turns": 3, "tokens": 900, "budget": 6000},
@@ -282,16 +284,23 @@ class DetailsTest(unittest.TestCase):
         lines = pm.details_lines(self.INFO, None, None, self.TOTALS)
         self.assertFalse([line for line in lines if "$" in line], lines)
 
-    def test_an_api_total_keeps_the_dollar(self):
-        info = dict(self.INFO, backend={"provider": "anthropic", "access": "api"})
-        lines = pm.details_lines(info, None, None, self.TOTALS)
+    def test_an_api_total_keeps_the_dollar_also_when_a_subscription_session_shows(self):
+        lines = pm.details_lines(self.INFO, None, None, self.API)
         self.assertTrue([line for line in lines if "$" in line], lines)
 
-    def test_totals_line_without_dollar_for_a_subscription(self):
-        line = sm.totals_line(self.TOTALS, subscription=True)
+    def test_totals_line_drops_the_dollar_per_item_by_its_access(self):
+        # Review 1 finding 1: 3 Anthropic CLI answers and 2 OpenAI API answers.
+        mixed = [{"provider": "anthropic", "access": "cli", "answers": 3, "cost_usd": 0.0,
+                  "latency_ms": 3000.0},
+                 {"provider": "openai", "access": "api", "answers": 2, "cost_usd": 0.0123,
+                  "latency_ms": 2000.0}]
+        self.assertEqual(sm.totals_line(mixed),
+                         "Session: Anthropic (Claude) subscription 3 answers, 1000 ms each; "
+                         "OpenAI 2 answers, $0.0123, 1000 ms each")
+        line = sm.totals_line(self.TOTALS)
         self.assertNotIn("$", line)
         self.assertIn("2 answers", line)
-        self.assertIn("$0.0024", sm.totals_line(self.TOTALS))
+        self.assertIn("$0.0024", sm.totals_line(self.API))
 
 
 class UsageTest(unittest.TestCase):
