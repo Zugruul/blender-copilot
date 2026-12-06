@@ -324,7 +324,7 @@ fn smoother_names_the_subdivision_surface_in_the_modifier_tab() {
     for mode in [Mode::Object, Mode::EditMesh] {
         for question in [
             "make the cube smoother",
-            "how do I make it smooth",
+            "how do I make it smoother",
             "add a subdivision surface modifier",
         ] {
             let hit = router
@@ -344,4 +344,31 @@ fn smoother_names_the_subdivision_surface_in_the_modifier_tab() {
     // Smooth shading stays its own intent.
     let hit = router.route("shade smooth", &ctx(Mode::Object)).unwrap();
     assert_eq!(hit.intent_id, "shade_smooth");
+}
+
+#[test]
+fn smooth_questions_about_shading_normals_vertices_or_brushes_are_not_subdivision() {
+    let router = Router::new();
+    for question in [
+        "shade it smooth",
+        "shade the object smooth",
+        "make the shading smoother",
+        "auto smooth",
+        "smooth normals",
+        "make the normals smoother",
+        "smooth vertices",
+        "smooth the mesh",
+        "smoothen the vertices",
+        "smooth brush",
+        "make the brush smoother",
+    ] {
+        for mode in [Mode::Object, Mode::EditMesh] {
+            let hit = router.route(question, &ctx_with(mode.clone(), "MESH"));
+            assert!(
+                hit.as_ref()
+                    .is_none_or(|h| h.intent_id != "subdivision_surface"),
+                "{question:?} in {mode:?} gave {hit:?}"
+            );
+        }
+    }
 }
