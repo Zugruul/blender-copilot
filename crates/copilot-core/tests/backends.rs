@@ -435,6 +435,8 @@ fn each_codex_check_ends_the_session_with_its_reason() {
     for (mode, reason) in [
         ("features_fail", "cannot read the Codex features"),
         ("mcp_fail", "cannot read the Codex MCP servers"),
+        ("mcp_bad_shape", "cannot read the Codex MCP servers"),
+        ("status_no_list", "cannot read the Codex MCP server status"),
         ("dotted_running", "MCP server my.server"),
         ("notify_null", "notify"),
         ("api_key", "not on the subscription"),

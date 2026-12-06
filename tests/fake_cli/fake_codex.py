@@ -26,6 +26,8 @@ Modes:
   api_login        `login status` says an API key is in use
   features_fail    `features list` exits with code 1
   mcp_fail         `mcp list --json` exits with code 1
+  mcp_bad_shape    `mcp list --json` prints a JSON object with no server list
+  status_no_list   mcpServerStatus/list has no data list
   dotted_running   the MCP server "my.server" has serverInfo
   slow_once        the first app-server delays initialize by --warm S; later
                    app-servers answer at once (a marker file next to the log)
@@ -116,6 +118,9 @@ def status_commands():
     if ARGS[:2] == ["mcp", "list"]:
         if "mcp_fail" in MODES:
             sys.exit(1)
+        if "mcp_bad_shape" in MODES:
+            print(json.dumps({"unexpected": True}))
+            return True
         print(json.dumps([{"name": "aseprite", "command": "secret-path", "enabled": True},
                           {"name": "my.server", "command": "x", "enabled": True}]))
         return True
@@ -297,6 +302,8 @@ def app_server():
                                          "email": "someone@example.com"}})
         elif method == "config/read":
             result(msg, config_result())
+        elif method == "mcpServerStatus/list" and "status_no_list" in MODES:
+            result(msg, {})
         elif method == "mcpServerStatus/list":
             running = {"aseprite"} if "mcp_running" in MODES else set()
             if "dotted_running" in MODES:
