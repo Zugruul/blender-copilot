@@ -9,11 +9,12 @@ API keys come from the environment only (for example XAI_API_KEY). Never commit 
 
 ## How it works
 
-1. You type a question in the 3D Viewport sidebar (N) > **Copilot** tab.
-2. The addon sends the question and a context snapshot (mode, active object, selection, editor, Properties tab, last operator) to the core: one JSON line on stdin of the child process `copilot-cli serve --stdio`.
-3. The core's keyword router answers common questions (extrude, bevel, loop cut, modifiers and ~20 more) in under 1 ms, offline, at $0. It answers only when exactly one intent matches and the question names no other target (view, camera, modifier, ...); mixed questions go to the LLM.
-4. Other questions go to the xAI Responses API (`grok-4.3` by default). The panel shows the source, latency, tokens and cost of each answer.
-5. The addon shows where to act: a key label and a ring at the selection centre in the viewport, an outline of the Properties tab column, a status-bar hint, and a **Show me** button that switches the Properties tab. A ring on one tab is not possible: Blender's Python API gives no rectangle for one tab.
+1. You type a question in the 3D Viewport sidebar (N) > **Copilot** tab, or press **Alt+F1** over any editor (**Ask here**), or right-click a button and pick **Ask Copilot about this**.
+2. The addon sends the question and a context snapshot (mode, active object, selection details, select mode, editor, Properties tab, recent operators, the area under the mouse, the right-clicked button or tool) to the core: one JSON line on stdin of the child process `copilot-cli serve --stdio` (protocol 2, [docs/v2.md](docs/v2.md)).
+3. The core's keyword router answers common questions (45 intents: extrude, bevel, loop cut, modifiers, materials, UV unwrap, ...) in under 1 ms, offline, at $0. It also knows beginner words ("make the top smaller", "make it pointy", "give it a color"). It answers only when exactly one intent matches and the question names no other target (view, camera, modifier, ...); mixed questions go to the LLM. A right-click on a toolbar tool is answered by the router too.
+4. Some answers are guides: "Step 1 of 3" with **Back**, **Next** and **Stop guide**. A step moves on by itself when Blender shows that it is done (for example Edit Mode is on, or one face is selected).
+5. Other questions go to the xAI Responses API (`grok-4.3` by default), with the last turns of the conversation (8 turns, 1,200 tokens, RAM only; **New chat** clears them). A follow-up such as "and in Edit Mode?" goes to the LLM with that history. The panel shows the source, latency, tokens and cost of each answer.
+6. The addon shows where to act: a pulsing key label and ring at the selection centre in the viewport, an outline of a region (toolbar, header, sidebar, Properties tab column) with an optional key label, an outline of the area you asked about, a status-bar hint, and a **Show me** button that switches the Properties tab. A ring on one button or tab is not possible: Blender's Python API gives no rectangle for it, so the panel adds a line that says where to look.
 
 The addon runs no code from the LLM and opens no network socket. The core sends `"store": false` to xAI.
 
