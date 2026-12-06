@@ -1375,3 +1375,39 @@ fn wrong_mode(intent: &Intent, context: &ContextSnapshot, steps: &str) -> Intent
         highlight,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Class sweep: a loose phrase that a change adds or widens must not
+    /// send an exact phrase of another intent to the LLM. Every exact phrase,
+    /// alone or in a question frame, routes to its own intent.
+    #[test]
+    fn every_exact_phrase_routes_to_its_own_intent_in_a_question_frame() {
+        let router = Router::new();
+        let context = ContextSnapshot {
+            mode: Mode::Object,
+            ..ContextSnapshot::default()
+        };
+        let mut wrong = Vec::new();
+        for intent in INTENTS {
+            let exact = intent
+                .phrases
+                .iter()
+                .copied()
+                .chain(intent.variants.iter().map(|v| v.phrase))
+                .filter(|phrase| !phrase.contains('~'));
+            for phrase in exact {
+                for frame in ["{}", "how do I {}?", "can you {} please"] {
+                    let question = frame.replace("{}", phrase);
+                    let got = router.route(&question, &context).map(|hit| hit.intent_id);
+                    if got != Some(intent.id) {
+                        wrong.push(format!("{question:?} gave {got:?}, not {}", intent.id));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}

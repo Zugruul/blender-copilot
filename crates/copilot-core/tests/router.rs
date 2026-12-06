@@ -643,6 +643,18 @@ fn an_exact_phrase_over_a_blocked_loose_span_wins() {
 }
 
 #[test]
+fn an_exact_phrase_over_its_own_intents_blocked_loose_span_wins() {
+    let router = Router::new();
+    // "save ~ image" (save_render) finds save .. image with the gap
+    // "rendered", which the guard rejects. save_render's own exact phrase
+    // "save rendered image" spans the same tokens, so it routes.
+    let hit = router
+        .route("save rendered image", &ctx(Mode::Object))
+        .unwrap();
+    assert_eq!(hit.intent_id, "save_render");
+}
+
+#[test]
 fn smoother_names_the_subdivision_surface_in_the_modifier_tab() {
     let router = Router::new();
     for mode in [Mode::Object, Mode::EditMesh] {
