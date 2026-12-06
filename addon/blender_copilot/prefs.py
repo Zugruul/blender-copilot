@@ -3,7 +3,9 @@ and voice output. These are saved with Blender's preferences.
 
 No API key is a preference. The core reads keys only from the environment
 variables XAI_API_KEY, ANTHROPIC_API_KEY and OPENAI_API_KEY and reports only
-whether each one is set.
+whether each one is set. The subscription CLIs (Claude Code, Codex) sign in
+by themselves; the core never reads their credential files and shows only
+their status.
 """
 
 import os
@@ -15,6 +17,18 @@ from . import settings_model as sm
 
 def _items(values):
     return [(v, v, "") for v in values]
+
+
+def _backend_changed(self, context):
+    from . import operators
+
+    operators.settings_changed(backend=True)
+
+
+def _sessions_changed(self, context):
+    from . import operators
+
+    operators.settings_changed()
 
 
 def _speak_changed(self, context):
@@ -47,14 +61,65 @@ class CopilotPreferences(bpy.types.AddonPreferences):
         items=[(p, label, "Key from the {} environment variable".format(var))
                for p, label, var in sm.PROVIDERS],
         default=sm.DEFAULTS["provider"],
+        update=_backend_changed,
     )
     model_xai: bpy.props.EnumProperty(
-        name="Model", items=_items(sm.MODELS["xai"]), default=sm.DEFAULTS["model_xai"])
+        name="Model", items=_items(sm.MODELS["xai"]), default=sm.DEFAULTS["model_xai"],
+        update=_backend_changed)
     model_anthropic: bpy.props.EnumProperty(
         name="Model", items=_items(sm.MODELS["anthropic"]),
-        default=sm.DEFAULTS["model_anthropic"])
+        default=sm.DEFAULTS["model_anthropic"], update=_backend_changed)
     model_openai: bpy.props.EnumProperty(
-        name="Model", items=_items(sm.MODELS["openai"]), default=sm.DEFAULTS["model_openai"])
+        name="Model", items=_items(sm.MODELS["openai"]), default=sm.DEFAULTS["model_openai"],
+        update=_backend_changed)
+    anthropic_access: bpy.props.EnumProperty(
+        name="Access", description="How Copilot reaches Claude",
+        items=sm.access_items("anthropic"), default="AUTO", update=_backend_changed)
+    openai_access: bpy.props.EnumProperty(
+        name="Access", description="How Copilot reaches OpenAI",
+        items=sm.access_items("openai"), default="AUTO", update=_backend_changed)
+    claude_path: bpy.props.StringProperty(
+        name="Claude Code path",
+        description="Path of the claude CLI. Empty: the known install folders, then PATH",
+        subtype="FILE_PATH", default="", update=_sessions_changed)
+    codex_path: bpy.props.StringProperty(
+        name="Codex path",
+        description="Path of the codex CLI. Empty: the known install folders, then PATH",
+        subtype="FILE_PATH", default="", update=_sessions_changed)
+    claude_model: bpy.props.EnumProperty(
+        name="Claude Code model", items=_items(sm.CLAUDE_MODELS),
+        default=sm.DEFAULTS["claude_model"], update=_backend_changed)
+    codex_model: bpy.props.StringProperty(
+        name="Codex model",
+        description="A model of model/list on this machine. Empty: gpt-6-luna or "
+                    "gpt-5.6-luna when listed, else the Codex default",
+        default="", update=_backend_changed)
+    prewarm: bpy.props.BoolProperty(
+        name="Pre-warm on start",
+        description="Start the session in the background, so the first answer comes faster",
+        default=True, update=_sessions_changed)
+    budget: bpy.props.IntProperty(
+        name="Context budget (tokens)", description="The context budget of each session",
+        default=sm.DEFAULTS["budget"], min=2000, max=32000, update=_sessions_changed)
+    compact_pct: bpy.props.IntProperty(
+        name="Auto-compact at (%)",
+        description="Summarize the older turns at this share of the budget",
+        default=sm.DEFAULTS["compact_pct"], min=50, max=95, update=_sessions_changed)
+    keep_recent: bpy.props.IntProperty(
+        name="Keep recent turns", description="Turns kept word for word at a compaction",
+        default=sm.DEFAULTS["keep_recent"], min=1, max=8, update=_sessions_changed)
+    idle_close_min: bpy.props.IntProperty(
+        name="Close an idle session after (min)",
+        description="End the process of an idle session; its memory stays",
+        default=sm.DEFAULTS["idle_close_min"], min=5, max=60, update=_sessions_changed)
+    max_live: bpy.props.IntProperty(
+        name="Live sessions at most", description="The most session processes that run",
+        default=sm.DEFAULTS["max_live"], min=1, max=4, update=_sessions_changed)
+    listen_file: bpy.props.StringProperty(
+        name="Listen input file",
+        description="A WAV file that Listen transcribes instead of the microphone "
+                    "(demos and tests). Empty: the microphone",
+        subtype="FILE_PATH", default="")
     stt_model: bpy.props.EnumProperty(
         name="Speech model",
         description="The whisper.cpp model in the voice folder (scripts/fetch_voice.py)",
@@ -104,7 +169,12 @@ def draw_settings(layout, p, status, totals, voices=None):
     col.label(text="LLM for open questions", icon="LIGHT")
     col.prop(p, "provider")
     provider = p.provider if p.provider in sm.MODELS else sm.DEFAULTS["provider"]
+    if provider in sm.CLIS:
+        col.prop(p, provider + "_access")
     col.prop(p, "model_" + provider)
+    line = sm.access_line(status, provider)
+    if line:
+        col.label(text=line, icon="INFO")
     lines = sm.key_lines(status)
     _lines(col, lines)
     for (text, ok), (_, _, var) in zip(lines, sm.PROVIDERS):
@@ -115,6 +185,30 @@ def draw_settings(layout, p, status, totals, voices=None):
     line = sm.totals_line(totals)
     if line:
         col.label(text=line)
+
+    box = layout.box()
+    col = box.column(align=True)
+    col.label(text="Subscription CLIs", icon="CONSOLE")
+    _lines(col, sm.cli_lines(status))
+    col.label(text="The CLIs sign in by themselves; Copilot never reads their sign-in files.")
+    col.prop(p, "claude_path")
+    col.prop(p, "claude_model")
+    col.prop(p, "codex_path")
+    col.prop(p, "codex_model")
+    models = sm.codex_models(status)
+    if models:
+        col.label(text="Codex models here: " + ", ".join(models[:6]))
+    row = col.row(align=True)
+    for kind, label in sm.CLIS.values():
+        op = row.operator("copilot.cli_check", text="Check " + label, icon="PLAY")
+        op.kind = kind
+
+    box = layout.box()
+    col = box.column(align=True)
+    col.label(text="Sessions", icon="OUTLINER_COLLECTION")
+    for name in ("prewarm", "budget", "compact_pct", "keep_recent", "idle_close_min",
+                 "max_live"):
+        col.prop(p, name)
 
     box = layout.box()
     col = box.column(align=True)
@@ -133,6 +227,7 @@ def draw_settings(layout, p, status, totals, voices=None):
     col.prop(p, "max_seconds")
     col.prop(p, "ffmpeg_path")
     col.prop(p, "whisper_path")
+    col.prop(p, "listen_file")
 
     box = layout.box()
     col = box.column(align=True)
