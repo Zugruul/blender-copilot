@@ -1323,6 +1323,10 @@ impl Session {
             let error = CoreError::BadRequest("the session was closed".to_string());
             return Dispatch::Reply(error_response(Some(id), &error, elapsed_ms(started)));
         };
+        if !cli {
+            // Stop finds the ask from now on, also before its worker starts.
+            lock(&self.api_stops).insert(id, Arc::new(AtomicBool::new(false)));
+        }
         Dispatch::Llm(LlmJob {
             id,
             question,
@@ -1350,8 +1354,11 @@ impl Session {
         }
         let started = Instant::now();
         let chat = job.chat.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        lock(&self.api_stops).insert(job.id, Arc::clone(&stop));
+        let stop = Arc::clone(
+            lock(&self.api_stops)
+                .entry(job.id)
+                .or_insert_with(|| Arc::new(AtomicBool::new(false))),
+        );
         // The provider's streaming mode: the text shows (and is spoken) as it
         // comes; the highlight line is held back as for a CLI answer.
         let mut filter = DeltaFilter::default();
@@ -2173,6 +2180,7 @@ impl Session {
                     Dispatch::Reply(response) => emit(response),
                     Dispatch::Llm(job) if job.cli => self.run_cli(job, emit),
                     _ => {
+                        lock(&self.api_stops).remove(&id);
                         let error = CoreError::Cli("the ask needs an API client".to_string());
                         emit(error_response(Some(id), &error, elapsed_ms(started)));
                     }
