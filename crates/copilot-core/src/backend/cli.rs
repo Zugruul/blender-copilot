@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::backend::process::run_once;
 use crate::backend::{CliKind, SUBSCRIPTION_ENV_DENY};
+use crate::error::CoreError;
 
 /// Where the lookup searches; tests use [`CliEnv::none`].
 #[derive(Clone, Default)]
@@ -255,16 +256,30 @@ pub fn cli_status(kind: CliKind, path: Option<&Path>, limit: Duration) -> CliSta
             return status;
         }
     }
+    // A failed status call is an error, not "not signed in".
     let auth = match kind {
-        CliKind::Claude => run(&["auth", "status", "--json"])
-            .map(|o| parse_claude_auth(&o.lines.join("\n")))
-            .unwrap_or_default(),
-        CliKind::Codex => run(&["login", "status"])
-            .map(|o| {
-                let line = first_line(&o.lines).unwrap_or(o.stderr);
-                parse_codex_login(&line)
-            })
-            .unwrap_or_default(),
+        CliKind::Claude => run(&["auth", "status", "--json"]).and_then(|o| {
+            let text = o.lines.join("\n");
+            if serde_json::from_str::<Value>(&text).is_ok() {
+                Ok(parse_claude_auth(&text))
+            } else {
+                Err(CoreError::Cli(format!("auth status failed: {}", o.stderr)))
+            }
+        }),
+        CliKind::Codex => run(&["login", "status"]).and_then(|o| {
+            match first_line(&o.lines).or_else(|| (!o.stderr.is_empty()).then_some(o.stderr)) {
+                Some(line) => Ok(parse_codex_login(&line)),
+                None => Err(CoreError::Cli("login status gave no output".to_string())),
+            }
+        }),
+    };
+    let auth = match auth {
+        Ok(auth) => auth,
+        Err(e) => {
+            status.problem = Some(format!("{kind} status failed: {e}"));
+            status.text = format!("error: {e}");
+            return status;
+        }
     };
     status.signed_in = auth.signed_in;
     status.on_subscription = auth.on_subscription;

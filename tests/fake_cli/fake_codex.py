@@ -29,8 +29,8 @@ Modes:
   dotted_running   the MCP server "my.server" has serverInfo
   slow_once        the first app-server delays initialize by --warm S; later
                    app-servers answer at once (a marker file next to the log)
-  slow_turn_start  the first turn/start reply comes after --turn-delay S, then
-                   that turn streams its deltas
+  slow_turn_start  the first turn/start reply (of all app-servers) comes after
+                   --turn-delay S, then that turn streams its deltas
   slow_exec        `codex exec` waits 5 s before its answer
   notify_null      config/read has notify null
   other_provider   a user file has [model_providers.ollama]
@@ -221,7 +221,9 @@ def app_server():
         turn_count[0] += 1
         turn_id = "u{}".format(turn_count[0])
         thread_id = params["threadId"]
-        if "slow_turn_start" in MODES and turn_count[0] == 1:
+        slow_marker = (OPTS["log"] or "fake") + ".slowturn"
+        if "slow_turn_start" in MODES and not os.path.exists(slow_marker):
+            open(slow_marker, "w").close()
             time.sleep(OPTS["turn-delay"])
         result(msg, {"turn": {"id": turn_id, "status": "inProgress"}})
         text = params["input"][0]["text"]

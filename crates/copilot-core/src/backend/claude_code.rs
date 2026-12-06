@@ -111,6 +111,8 @@ pub struct ClaudeCodeSession {
     state: SessionState,
     turns_in_context: u32,
     last_total_cost: f64,
+    /// The cost of a timed-out turn, added to the next answer's cost.
+    unreported_cost: f64,
     stop: Arc<AtomicBool>,
     requests: u64,
 }
@@ -138,6 +140,7 @@ impl ClaudeCodeSession {
             state: SessionState::Cold,
             turns_in_context: 0,
             last_total_cost: 0.0,
+            unreported_cost: 0.0,
             stop: Arc::new(AtomicBool::new(false)),
             requests: 0,
         }
@@ -237,6 +240,7 @@ impl ChatSession for ClaudeCodeSession {
         let mut interrupted: Option<Instant> = None;
         let mut timed_out: Option<&'static str> = None;
         let mut stopped = false;
+        let mut seen_init = false;
         loop {
             if interrupted.is_none() && self.stop.swap(false, Ordering::SeqCst) {
                 self.interrupt();
@@ -289,6 +293,7 @@ impl ChatSession for ClaudeCodeSession {
                     if let Err(reason) = check_init(&value) {
                         return Err(self.ended(reason));
                     }
+                    seen_init = true;
                 }
                 Some("stream_event") => {
                     let event = &value["event"];
@@ -303,6 +308,11 @@ impl ChatSession for ClaudeCodeSession {
                     }
                 }
                 Some("result") => {
+                    // The lock-down and subscription check is positive: a
+                    // turn without its init line is not accepted.
+                    if !seen_init {
+                        return Err(self.ended("Claude Code sent no init line".to_string()));
+                    }
                     self.turns_in_context += 1;
                     self.state = SessionState::Ready;
                     let total = value["total_cost_usd"]
@@ -311,8 +321,10 @@ impl ChatSession for ClaudeCodeSession {
                     let cost = (total - self.last_total_cost).max(0.0);
                     self.last_total_cost = total;
                     if let Some(which) = timed_out {
+                        self.unreported_cost += cost;
                         return Err(CoreError::TurnTimeout(which));
                     }
+                    let cost = cost + std::mem::take(&mut self.unreported_cost);
                     let aborted = value["terminal_reason"] == "aborted_streaming";
                     if value["is_error"] == true && !stopped && !aborted {
                         let detail: String = value["result"]
@@ -395,8 +407,9 @@ fn stopped_result(text: String, clock: &TurnClock) -> TurnResult {
     }
 }
 
-/// A short-lived `claude -p --output-format json` process with the same
-/// lock-down flags: one input, one result, then exit.
+/// A short-lived `claude -p --output-format stream-json` process with the
+/// same lock-down flags and the same init check: one input, one result,
+/// then exit.
 struct ClaudeSummarizer {
     path: PathBuf,
     model: String,
@@ -407,7 +420,7 @@ impl Summarize for ClaudeSummarizer {
     fn summarize(&self, system: &str, input: &str) -> Result<String, CoreError> {
         let folder = TempFolder::new("claude-summary")?;
         let system_file = folder.write("system.txt", system)?;
-        let mut args: Vec<String> = ["-p", "--output-format", "json"]
+        let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -421,10 +434,18 @@ impl Summarize for ClaudeSummarizer {
             self.limit,
             "summary",
         )?;
-        let result = output
+        let values: Vec<Value> = output
             .lines
             .iter()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect();
+        let init = values
+            .iter()
+            .find(|v| v["type"] == "system" && v["subtype"] == "init")
+            .ok_or_else(|| CoreError::SessionDead("Claude Code sent no init line".to_string()))?;
+        check_init(init).map_err(CoreError::SessionDead)?;
+        let result = values
+            .iter()
             .find(|v| v["type"] == "result")
             .ok_or_else(|| CoreError::Cli("Claude Code gave no summary".to_string()))?;
         if result["is_error"] == true {

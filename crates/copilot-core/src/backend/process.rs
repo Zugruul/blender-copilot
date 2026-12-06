@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -48,6 +48,8 @@ pub struct LineProcess {
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
+    /// `true` once the ring dropped bytes: its first line may be cut.
+    stderr_cut: Arc<AtomicBool>,
 }
 
 fn program_name(program: &Path) -> String {
@@ -118,8 +120,10 @@ impl LineProcess {
             });
         }
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING)));
+        let stderr_cut = Arc::new(AtomicBool::new(false));
         if let Some(mut pipe) = child.stderr.take() {
             let ring = Arc::clone(&stderr);
+            let cut = Arc::clone(&stderr_cut);
             thread::spawn(move || {
                 let mut chunk = [0u8; 512];
                 while let Ok(n) = pipe.read(&mut chunk) {
@@ -129,6 +133,9 @@ impl LineProcess {
                     let mut ring = ring.lock().unwrap_or_else(|p| p.into_inner());
                     ring.extend(&chunk[..n]);
                     let extra = ring.len().saturating_sub(STDERR_RING);
+                    if extra > 0 {
+                        cut.store(true, Ordering::SeqCst);
+                    }
                     ring.drain(..extra);
                 }
             });
@@ -139,6 +146,7 @@ impl LineProcess {
             stdin,
             lines,
             stderr,
+            stderr_cut,
         })
     }
 
@@ -174,10 +182,20 @@ impl LineProcess {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// The last stderr bytes, secrets masked.
+    /// The last stderr bytes, secrets masked. When the ring dropped bytes,
+    /// its first line is cut and may hold the end of a token that the
+    /// masker no longer knows: that line goes.
     pub fn stderr_tail(&self) -> String {
         let ring = self.stderr.lock().unwrap_or_else(|p| p.into_inner());
-        let bytes: Vec<u8> = ring.iter().copied().collect();
+        let mut bytes: Vec<u8> = ring.iter().copied().collect();
+        if self.stderr_cut.load(Ordering::SeqCst) {
+            match bytes.iter().position(|b| *b == b'\n') {
+                Some(end) => {
+                    bytes.drain(..=end);
+                }
+                None => bytes.clear(),
+            }
+        }
         redact_env(&String::from_utf8_lossy(&bytes))
     }
 
@@ -216,6 +234,8 @@ pub struct Output {
     pub lines: Vec<String>,
     /// The last stderr line, masked.
     pub stderr: String,
+    /// `true` when Stop ended the child.
+    pub stopped: bool,
 }
 
 /// Runs `program` to its end with `input` on stdin. After `timeout` the
@@ -228,6 +248,22 @@ pub fn run_once(
     input: Option<&str>,
     timeout: Duration,
     which: &'static str,
+) -> Result<Output, CoreError> {
+    run_once_stoppable(program, args, cwd, remove_env, input, timeout, which, None)
+}
+
+/// [`run_once`] that also ends when `stop` turns `true`: the child is
+/// killed and the output has `stopped` set.
+#[allow(clippy::too_many_arguments)]
+pub fn run_once_stoppable(
+    program: &Path,
+    args: &[String],
+    cwd: Option<&Path>,
+    remove_env: &[&str],
+    input: Option<&str>,
+    timeout: Duration,
+    which: &'static str,
+    stop: Option<&AtomicBool>,
 ) -> Result<Output, CoreError> {
     let mut child = LineProcess::spawn(program, args, cwd, remove_env)?;
     if let Some(text) = input {
@@ -246,6 +282,15 @@ pub fn run_once(
             child.kill();
             return Err(CoreError::TurnTimeout(which));
         }
+        if stop.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            child.kill();
+            return Ok(Output {
+                success: false,
+                lines,
+                stderr: String::new(),
+                stopped: true,
+            });
+        }
         match child.recv(left.min(Duration::from_millis(100))) {
             Recv::Line(line) => lines.push(line),
             Recv::Timeout => {}
@@ -259,6 +304,7 @@ pub fn run_once(
                     success: status.success(),
                     lines,
                     stderr: child.stderr_last_line(),
+                    stopped: false,
                 })
             }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),

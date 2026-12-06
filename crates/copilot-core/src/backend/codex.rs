@@ -16,7 +16,7 @@
 //! `codex exec --json --ephemeral`: no streaming and no history, so each
 //! question carries the full replay.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::accounting::TokenCounts;
-use crate::backend::process::{run_once, LineProcess, Recv, TempFolder};
+use crate::backend::cli::parse_codex_login;
+use crate::backend::process::{run_once, run_once_stoppable, LineProcess, Recv, TempFolder};
 use crate::backend::stream::{TurnClock, INTERRUPT_GRACE, TICK};
 use crate::backend::{
     redact_env, BackendId, ChatSession, CliKind, Cost, Limits, SessionState, StreamEvent,
@@ -157,10 +158,21 @@ pub fn check_config(reply: &Value, mcp_names: &[String]) -> Result<(), String> {
     if config["model_provider"] != "openai" {
         return Err("Codex is not on the OpenAI provider (model_provider)".to_string());
     }
-    if !config["notify"].as_array().is_some_and(Vec::is_empty) && !config["notify"].is_null() {
+    if !config["notify"].as_array().is_some_and(Vec::is_empty) {
         return Err("Codex has a notify program (notify)".to_string());
     }
-    for name in mcp_names {
+    // Every server that `mcp list` named and every server of the effective
+    // config. Only a bare-key name can be turned off with -c; another name
+    // is left to the MCP status check (it must not run).
+    let mut names: Vec<String> = mcp_names.to_vec();
+    if let Some(servers) = config["mcp_servers"].as_object() {
+        for name in servers.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    for name in names.iter().filter(|n| bare_key(n).is_some()) {
         if config["mcp_servers"][name]["enabled"] != false {
             return Err(format!("Codex MCP server {name} is not off"));
         }
@@ -177,7 +189,7 @@ pub fn check_config(reply: &Value, mcp_names: &[String]) -> Result<(), String> {
             return endpoint("chatgpt_base_url");
         }
     }
-    if has_origin(origins, "model_providers.openai") || has_origin(origins, "model_providers") {
+    if has_origin(origins, "model_providers.openai") {
         return endpoint("model_providers.openai");
     }
     Ok(())
@@ -401,19 +413,18 @@ impl CodexSession {
         self.mode == Mode::Exec
     }
 
-    fn status_lines(&self, args: &[&str]) -> Vec<String> {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        run_once(
-            &self.path,
-            &args,
-            None,
-            SUBSCRIPTION_ENV_DENY,
-            None,
-            self.limits.status,
-            "status",
-        )
-        .map(|o| o.lines)
-        .unwrap_or_default()
+    fn status_lines(&self, args: &[&str], deadline: Instant) -> Option<Vec<String>> {
+        status_lines(&self.path, args, self.limits.status, deadline)
+    }
+
+    /// A start that did not end in time: the process goes, the session is
+    /// not dead (the next ask starts again).
+    fn start_timeout(&mut self) -> CoreError {
+        self.rpc = None;
+        self.thread = None;
+        self.turns_in_context = 0;
+        self.state = SessionState::Cold;
+        CoreError::TurnTimeout("warm")
     }
 
     fn dead(&mut self, reason: String) -> CoreError {
@@ -423,11 +434,19 @@ impl CodexSession {
         CoreError::SessionDead(reason)
     }
 
-    /// Spawns the app-server and runs the handshake and the checks.
-    fn start_server(&mut self) -> Result<(), CoreError> {
+    /// Spawns the app-server and runs the handshake and the checks. One
+    /// deadline (the warm limit) runs from the first status call to the
+    /// ready thread. The lock-down fails closed: when the features or the
+    /// MCP servers cannot be read, the session ends.
+    fn start_server(&mut self, deadline: Instant) -> Result<(), CoreError> {
         self.state = SessionState::Warming;
-        self.features = parse_features(&self.status_lines(&["features", "list"]));
-        self.mcp_names = parse_mcp_names(&self.status_lines(&["mcp", "list", "--json"]));
+        match lockdown_inputs(&self.path, self.limits.status, deadline) {
+            Ok((features, mcp_names)) => {
+                self.features = features;
+                self.mcp_names = mcp_names;
+            }
+            Err(reason) => return Err(self.dead(reason)),
+        }
         let args = codex_args(&self.features, &self.mcp_names);
         let mut rpc = match Rpc::spawn(&self.path, &args) {
             Ok(rpc) => rpc,
@@ -436,7 +455,6 @@ impl CodexSession {
                 return Err(e);
             }
         };
-        let deadline = Instant::now() + self.limits.warm;
         let init = rpc.call(
             "initialize",
             json!({"clientInfo": {"name": "blender_copilot", "title": "Blender Copilot",
@@ -445,8 +463,18 @@ impl CodexSession {
         );
         match init {
             Ok(_) => {}
-            Err(RpcError::Timeout) => return Err(self.dead("Codex did not start".to_string())),
+            Err(RpcError::Timeout) => return Err(self.start_timeout()),
             Err(RpcError::Closed(detail)) | Err(RpcError::Error(detail)) => {
+                drop(rpc);
+                // `codex exec` has no account/read: the login must be the
+                // subscription before it may run.
+                let on_subscription = self
+                    .status_lines(&["login", "status"], deadline)
+                    .and_then(|lines| lines.into_iter().find(|l| !l.trim().is_empty()))
+                    .is_some_and(|line| parse_codex_login(&line).on_subscription);
+                if !on_subscription {
+                    return Err(self.dead("Codex is not on the subscription".to_string()));
+                }
                 eprintln!(
                     "copilot-core: the Codex app-server failed its handshake ({}); using codex exec",
                     redact_env(&detail)
@@ -456,9 +484,13 @@ impl CodexSession {
                 return Ok(());
             }
         }
+        let timed_out = std::cell::Cell::new(false);
         let checks = (|| -> Result<Vec<(String, bool)>, String> {
             let fail = |e: RpcError| match e {
-                RpcError::Timeout => "Codex did not start".to_string(),
+                RpcError::Timeout => {
+                    timed_out.set(true);
+                    "Codex did not start".to_string()
+                }
                 RpcError::Closed(d) => format!("Codex stopped: {d}"),
                 RpcError::Error(d) => format!("Codex error: {d}"),
             };
@@ -497,12 +529,12 @@ impl CodexSession {
                 self.rpc = Some(rpc);
                 Ok(())
             }
+            Err(_) if timed_out.get() => Err(self.start_timeout()),
             Err(reason) => Err(self.dead(reason)),
         }
     }
 
-    fn start_thread(&mut self) -> Result<(), CoreError> {
-        let deadline = Instant::now() + self.limits.warm;
+    fn start_thread(&mut self, deadline: Instant) -> Result<(), CoreError> {
         let params = {
             let Some(rpc) = self.rpc.as_ref() else {
                 return Err(CoreError::Cli("Codex is not running".to_string()));
@@ -520,7 +552,7 @@ impl CodexSession {
                 self.state = SessionState::Ready;
                 Ok(())
             }
-            Err(RpcError::Timeout) => Err(self.dead("Codex did not start".to_string())),
+            Err(RpcError::Timeout) => Err(self.start_timeout()),
             Err(RpcError::Closed(d)) => {
                 self.rpc = None;
                 self.thread = None;
@@ -566,7 +598,15 @@ impl CodexSession {
                     self.effort = false;
                 }
                 Err(RpcError::Error(d)) => return Err(CoreError::Cli(format!("Codex error: {d}"))),
-                Err(RpcError::Timeout) => return Err(CoreError::TurnTimeout("first token")),
+                Err(RpcError::Timeout) => {
+                    // The server turn may still run: drop the process, so its
+                    // events never reach the next turn.
+                    self.rpc = None;
+                    self.thread = None;
+                    self.turns_in_context = 0;
+                    self.state = SessionState::Cold;
+                    return Err(CoreError::TurnTimeout("first token"));
+                }
                 Err(RpcError::Closed(d)) => return Err(self.lost(d)),
             }
         }
@@ -595,7 +635,8 @@ impl CodexSession {
         .map(|s| s.to_string())
         .collect();
         let prompt = redact_env(&format!("{}\n\n{}", self.system, turn.text()));
-        let output = run_once(
+        self.stop.store(false, Ordering::SeqCst);
+        let output = run_once_stoppable(
             &self.path,
             &args,
             Some(folder.path()),
@@ -603,7 +644,21 @@ impl CodexSession {
             Some(&prompt),
             self.limits.total,
             "total",
+            Some(&self.stop),
         )?;
+        if output.stopped {
+            self.stop.store(false, Ordering::SeqCst);
+            let total_ms = clock.total_ms();
+            return Ok(TurnResult {
+                text: String::new(),
+                tokens: TokenCounts::default(),
+                context_tokens: 0,
+                cost: Cost::Included,
+                ttft_ms: None,
+                total_ms,
+                stopped: true,
+            });
+        }
         let mut text = String::new();
         let mut tokens = TokenCounts::default();
         for value in output
@@ -676,17 +731,18 @@ impl ChatSession for CodexSession {
             self.state = SessionState::Ready;
             return Ok(());
         }
+        let deadline = Instant::now() + self.limits.warm;
         let alive = self.rpc.as_mut().is_some_and(|r| r.process.is_alive());
         if !alive {
             self.rpc = None;
             self.thread = None;
-            self.start_server()?;
+            self.start_server(deadline)?;
             if self.mode == Mode::Exec {
                 return Ok(());
             }
         }
         if self.thread.is_none() {
-            self.start_thread()?;
+            self.start_thread(deadline)?;
         }
         Ok(())
     }
@@ -789,6 +845,13 @@ impl ChatSession for CodexSession {
                 continue;
             }
             let params = &message["params"];
+            // An event of another turn (a late one) never mixes in.
+            let event_turn = params["turnId"]
+                .as_str()
+                .or_else(|| params["turn"]["id"].as_str());
+            if event_turn.is_some_and(|t| !turn_id.is_empty() && t != turn_id) {
+                continue;
+            }
             match method {
                 "item/agentMessage/delta" => {
                     if let Some(piece) = params["delta"].as_str() {
@@ -894,6 +957,47 @@ impl ChatSession for CodexSession {
     }
 }
 
+/// The stdout lines of a status call that must succeed within `limit` and
+/// the time left before `deadline`.
+fn status_lines(
+    path: &Path,
+    args: &[&str],
+    limit: Duration,
+    deadline: Instant,
+) -> Option<Vec<String>> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let left = deadline.saturating_duration_since(Instant::now());
+    let output = run_once(
+        path,
+        &args,
+        None,
+        SUBSCRIPTION_ENV_DENY,
+        None,
+        limit.min(left),
+        "status",
+    )
+    .ok()?;
+    output.success.then_some(output.lines)
+}
+
+/// The feature list and the MCP server names the lock-down flags need. It
+/// fails closed: a failed call, a feature list without any risky feature,
+/// or an MCP list that is not JSON ends the start.
+fn lockdown_inputs(
+    path: &Path,
+    limit: Duration,
+    deadline: Instant,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let features = status_lines(path, &["features", "list"], limit, deadline)
+        .map(|lines| parse_features(&lines))
+        .filter(|f| RISKY_FEATURES.iter().any(|r| f.iter().any(|x| x == r)))
+        .ok_or_else(|| "cannot read the Codex features".to_string())?;
+    let mcp = status_lines(path, &["mcp", "list", "--json"], limit, deadline)
+        .filter(|lines| serde_json::from_str::<Value>(&lines.join("\n")).is_ok())
+        .ok_or_else(|| "cannot read the Codex MCP servers".to_string())?;
+    Ok((features, parse_mcp_names(&mcp)))
+}
+
 /// A short-lived second app-server with the same lock-down: one ephemeral
 /// thread with the summary prompt, one turn, then the process ends.
 struct CodexSummarizer {
@@ -907,7 +1011,14 @@ struct CodexSummarizer {
 impl Summarize for CodexSummarizer {
     fn summarize(&self, system: &str, input: &str) -> Result<String, CoreError> {
         let deadline = Instant::now() + self.limit;
-        let mut rpc = Rpc::spawn(&self.path, &codex_args(&self.features, &self.mcp_names))?;
+        // A summary of a session that never started reads the lock-down
+        // inputs itself.
+        let (features, mcp_names) = if self.features.is_empty() {
+            lockdown_inputs(&self.path, self.limit, deadline).map_err(CoreError::SessionDead)?
+        } else {
+            (self.features.clone(), self.mcp_names.clone())
+        };
+        let mut rpc = Rpc::spawn(&self.path, &codex_args(&features, &mcp_names))?;
         let fail = |e: RpcError| match e {
             RpcError::Timeout => CoreError::TurnTimeout("summary"),
             RpcError::Closed(d) => CoreError::Cli(format!("Codex stopped: {d}")),
@@ -924,6 +1035,20 @@ impl Summarize for CodexSummarizer {
         )
         .map_err(CoreError::SessionDead)?;
         let cwd = rpc.cwd();
+        // The same positive checks as the live session.
+        let config = rpc
+            .call(
+                "config/read",
+                json!({"cwd": cwd, "includeLayers": true}),
+                deadline,
+            )
+            .map_err(fail)?;
+        check_config(&config, &mcp_names).map_err(CoreError::SessionDead)?;
+        check_mcp_status(
+            &rpc.call("mcpServerStatus/list", json!({}), deadline)
+                .map_err(fail)?,
+        )
+        .map_err(CoreError::SessionDead)?;
         let thread = rpc
             .call(
                 "thread/start",

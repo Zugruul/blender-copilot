@@ -91,6 +91,9 @@ pub struct DeltaFilter {
     pending: String,
     fences: String,
     mode: LineMode,
+    /// The last line was the highlight line: a fence right after it
+    /// closes its block and never shows.
+    after_highlight: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -130,10 +133,15 @@ impl DeltaFilter {
                     LineMode::Held => {
                         let line = std::mem::take(&mut self.pending);
                         if is_highlight_line(&line) {
+                            self.fences.clear();
+                            self.after_highlight = true;
+                        } else if is_fence(&line) && self.after_highlight {
+                            self.after_highlight = false;
                         } else if is_fence(&line) {
                             self.fences.push_str(&line);
                             self.fences.push('\n');
                         } else {
+                            self.after_highlight = false;
                             out.push_str(&std::mem::take(&mut self.fences));
                             out.push_str(&line);
                             out.push('\n');
@@ -151,6 +159,7 @@ impl DeltaFilter {
                             self.mode = LineMode::Held;
                         } else {
                             self.mode = LineMode::Streaming;
+                            self.after_highlight = false;
                             out.push_str(&std::mem::take(&mut self.fences));
                             out.push_str(&std::mem::take(&mut self.pending));
                         }
@@ -163,15 +172,20 @@ impl DeltaFilter {
         out
     }
 
-    /// The end of the stream: a held line that is not the highlight line
-    /// or a fence shows now.
+    /// The end of the stream: held fence lines and a held last line show
+    /// now, unless the last line is the highlight line (then its fences
+    /// go with it).
     pub fn finish(&mut self) -> String {
         let line = std::mem::take(&mut self.pending);
         let fences = std::mem::take(&mut self.fences);
         let mode = std::mem::take(&mut self.mode);
+        let after_highlight = std::mem::take(&mut self.after_highlight);
         match mode {
-            LineMode::Held if !is_highlight_line(&line) && !is_fence(&line) => fences + &line,
-            _ => String::new(),
+            LineMode::Held if is_highlight_line(&line) => String::new(),
+            LineMode::Held if after_highlight && is_fence(&line) => String::new(),
+            LineMode::Held => fences + &line,
+            _ if line.trim().is_empty() && fences.is_empty() => String::new(),
+            _ => fences,
         }
     }
 }
