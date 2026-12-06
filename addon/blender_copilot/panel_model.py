@@ -185,6 +185,10 @@ _MOD_MOUSE = re.compile(r"\b(" + _MOD + r"(?:\+" + _MOD + r")*)\+(?:click|drag|s
 _PRESS = re.compile(r"\b(?:[Pp]ress|[Hh]old|[Tt]ap|[Hh]it)\s+(?:the\s+)?(" + _MOD + "|" + _KEY
                     + r")\b(?!\+)")
 _THEN = re.compile(r"\b(?:then|or)\s+(" + _KEY + r")\b(?![+\w])")
+# A list of keys after Press: "1, 2 or 3", "X, Y, or Z", "1, 2 and 3".
+_LIST = re.compile(r"\b(?:[Pp]ress|[Hh]old|[Tt]ap|[Hh]it)\s+(?:the\s+)?(" + _KEY
+                   + r"(?:,\s*" + _KEY + r")+,?\s+(?:or|and)\s+" + _KEY + r")\b(?![+\w])")
+_LIST_KEY = re.compile(_KEY + r"(?![\w+])")
 # A number followed by one of these words is an amount, not a key.
 _AMOUNT = re.compile(r"\s*(?:units?|times|degrees?|°|%|seconds?|secs?|cm|mm|m|px|steps?)\b|\s*[°%]",
                      re.IGNORECASE)
@@ -243,6 +247,15 @@ def _caps_found(text):
                       + [key_icon(m.group(2))]))
     for m in _MOD_MOUSE.finditer(text):
         found.append((m.start(), m.end(), [key_icon(k) for k in m.group(1).split("+")]))
+    for m in _LIST.finditer(text):
+        if _AMOUNT.match(text, m.end(1)):
+            continue  # "Press S, 2 or 3 times": an amount
+        keys = [(k.start() + m.start(1), k.end() + m.start(1), k.group(0))
+                for k in _LIST_KEY.finditer(m.group(1))]
+        kinds = {"digit" if k.isdigit() else "letter" if len(k) == 1 else "named"
+                 for _, _, k in keys}
+        if len(kinds) == 1:
+            found += [(start, end, [key_icon(k)]) for start, end, k in keys]
     pressed = False
     for pattern in (_PRESS, _THEN):
         for m in pattern.finditer(text):
@@ -314,7 +327,7 @@ def _short_text(text, found):
     # Drop the keys that follow at once ("Press Alt+A, then 3, click" -> "Click").
     pos = found[0][1]
     for start, end, _ in found[1:]:
-        if re.fullmatch(r"(?:\s*(?:key)?[\s,]*(?:then|or)?\s*)", text[pos:start]):
+        if re.fullmatch(r"(?:\s*(?:key)?[\s,]*(?:then|or|and)?\s*)", text[pos:start]):
             pos = end
         else:
             break
