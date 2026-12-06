@@ -412,6 +412,9 @@ def v2_checks(core_path):
         ask("make it pointy")
         guide = ops.STATE.guide
         expect(guide is not None and guide["step"] == 1, "guide {!r}".format(guide))
+        calls = draw_panel()
+        for idname in ("copilot.guide_back", "copilot.guide_next", "copilot.guide_stop"):
+            expect(("operator", idname) in calls, "panel has no {}: {}".format(idname, calls))
         client = ops.STATE.client
         with _override("VIEW_3D"):
             bpy.ops.object.mode_set(mode="EDIT")
