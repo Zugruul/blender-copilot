@@ -294,8 +294,7 @@ fn codex_args_disable_listed_features_and_each_mcp_server() {
         .collect();
     assert_eq!(disabled, ["apps", "hooks", "shell_tool"]);
     for expected in [
-        r#"mcp_servers."aseprite".enabled=false"#,
-        r#"mcp_servers."my.server".enabled=false"#,
+        "mcp_servers.aseprite.enabled=false",
         r#"web_search="disabled""#,
         "notify=[]",
         r#"model_provider="openai""#,
@@ -305,6 +304,11 @@ fn codex_args_disable_listed_features_and_each_mcp_server() {
             "{expected}: {args:?}"
         );
     }
+    // Codex reads a quoted key as part of the name ("invalid transport"), so
+    // a name that is not a bare key cannot be turned off here: the MCP status
+    // check ends the session when that server runs.
+    assert!(!args.iter().any(|a| a.contains("my.server")), "{args:?}");
+    assert!(!args.iter().any(|a| a.contains('"') && a.starts_with("mcp_servers")));
     assert!(!args.iter().any(|a| a.contains("mcp_servers={}")));
     assert!(!args.iter().any(|a| a.contains("profile")));
 }
@@ -398,7 +402,7 @@ fn a_codex_session_starts_a_locked_ephemeral_thread_and_streams_turns() {
     let app = argvs.iter().find(|a| a[0] == "app-server").unwrap();
     assert!(app
         .windows(2)
-        .any(|w| w == ["-c", r#"mcp_servers."aseprite".enabled=false"#]));
+        .any(|w| w == ["-c", "mcp_servers.aseprite.enabled=false"]));
 }
 
 #[test]
