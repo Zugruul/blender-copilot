@@ -26,8 +26,9 @@ pub const MAX_TOKENS: usize = 12;
 /// The most words a loose phrase allows in its `~` gap.
 pub const MAX_GAP: usize = 2;
 
-/// Words dropped before matching.
-const STOP_WORDS: &[&str] = &["a", "an", "the"];
+/// Words dropped before matching: articles and "my" ("round my edges" is
+/// "round edges").
+const STOP_WORDS: &[&str] = &["a", "an", "the", "my"];
 
 /// Words that name another target than the shortcut's own (the view, the
 /// camera, a modifier, ...). A question that holds one outside the matched
@@ -832,7 +833,6 @@ const INTENTS: &[Intent] = &[
         phrases: &[
             "save",
             "save work",
-            "save my work",
             "save file",
             "save project",
             "save blend file",
