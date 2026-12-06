@@ -144,19 +144,27 @@ _ADDON_KEYS = ('"highlight"', '"steps"', '"done_when"')
 def strip_addon_block(text):
     """The text without the JSON block meant for the addon (the core removes
     it from a finished answer; streamed text may still hold it, or a part of
-    it). A code fence tagged json, a fence or a line that holds an addon key,
-    and a line that opens a JSON object end the shown text."""
+    it). A fence whose body holds an addon key (or a json fence still open)
+    and a line outside a fence that opens a JSON object end the shown text.
+    A fence that is not for the addon stays, with what is inside it."""
     lines = (text or "").split("\n")
-    for i, line in enumerate(lines):
-        bare = line.strip()
-        rest = "\n".join(lines[i:])
+    i = 0
+    while i < len(lines):
+        bare = lines[i].strip()
         if bare.startswith("```"):
-            tag = bare[3:].strip().lower()
-            if tag == "json" or any(k in rest for k in _ADDON_KEYS):
+            end = next((j for j in range(i + 1, len(lines))
+                        if lines[j].strip().startswith("```")), None)
+            body = "\n".join(lines[i + 1:end if end is not None else len(lines)])
+            open_json = end is None and bare[3:].strip().lower() == "json"
+            if open_json or any(k in body for k in _ADDON_KEYS):
                 return "\n".join(lines[:i]).rstrip()
-        elif bare.startswith(('{"', "[{")) or (bare.startswith("{")
-                                                and any(k in rest for k in _ADDON_KEYS)):
+            i = (end if end is not None else len(lines)) + 1
+            continue
+        rest = "\n".join(lines[i:])
+        if bare.startswith(('{"', "[{")) or (bare.startswith("{")
+                                             and any(k in rest for k in _ADDON_KEYS)):
             return "\n".join(lines[:i]).rstrip()
+        i += 1
     return (text or "").rstrip()
 
 
