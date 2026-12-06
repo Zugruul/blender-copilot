@@ -38,6 +38,11 @@ def _toolbar(rows):
     return next(r[1] for r in rows if r[0] == "toolbar")
 
 
+def _nav(buttons):
+    """The guide buttons without the spacer and the steps view cycle button."""
+    return [b for b in buttons if b["kind"] != "spacer" and b["name"] != "copilot.steps_view_cycle"]
+
+
 def _texts(rows):
     return [r[1] for r in rows if r[0] in ("line", "text", "head", "meta", "guide")]
 
@@ -168,7 +173,7 @@ class RowsTest(unittest.TestCase):
                          ([["EVENT_M"]], "At Center.", "current"))
 
     def test_guide_buttons_middle_step(self):
-        buttons = next(r[1] for r in pm.rows(_view(guide=GUIDE), 40) if r[0] == "buttons")
+        buttons = _nav(next(r[1] for r in pm.rows(_view(guide=GUIDE), 40) if r[0] == "buttons"))
         self.assertEqual([(b["name"], b["icon"], b["enabled"]) for b in buttons],
                          [("copilot.guide_back", "TRIA_LEFT", True),
                           ("copilot.guide_next", "TRIA_RIGHT", True),
@@ -177,9 +182,9 @@ class RowsTest(unittest.TestCase):
     def test_guide_buttons_first_and_last_step(self):
         first = dict(GUIDE, step=1)
         last = dict(GUIDE, step=3)
-        b1 = next(r[1] for r in pm.rows(_view(guide=first), 40) if r[0] == "buttons")
+        b1 = _nav(next(r[1] for r in pm.rows(_view(guide=first), 40) if r[0] == "buttons"))
         self.assertFalse(b1[0]["enabled"])
-        b3 = next(r[1] for r in pm.rows(_view(guide=last), 40) if r[0] == "buttons")
+        b3 = _nav(next(r[1] for r in pm.rows(_view(guide=last), 40) if r[0] == "buttons"))
         names = [b["name"] for b in b3]
         self.assertIn("copilot.guide_done", names)
         self.assertNotIn("copilot.guide_next", names)
@@ -187,7 +192,7 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(done["icon"], "CHECKMARK")
 
     def test_stop_guide_icon_differs_from_stop_answer(self):
-        buttons = next(r[1] for r in pm.rows(_view(guide=GUIDE), 40) if r[0] == "buttons")
+        buttons = _nav(next(r[1] for r in pm.rows(_view(guide=GUIDE), 40) if r[0] == "buttons"))
         self.assertNotEqual(buttons[-1]["icon"], "CANCEL")
 
     def test_the_answer_box_shows_the_newest_question_and_answer_only(self):

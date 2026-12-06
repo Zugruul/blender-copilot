@@ -142,6 +142,12 @@ class CopilotPreferences(bpy.types.AddonPreferences):
     whisper_path: bpy.props.StringProperty(
         name="whisper-cli", description="Path of whisper-cli. Empty: the voice folder, then PATH",
         subtype="FILE_PATH", default="")
+    steps_view: bpy.props.EnumProperty(
+        name="Steps view", description="How the steps of an answer show",
+        items=[("STEP", "Step", "One step at a time, with Back and Next"),
+               ("LIST", "List", "All steps as a numbered list"),
+               ("BOTH", "Both", "The step card, then the full list")],
+        default="STEP")
     speak_answers: bpy.props.BoolProperty(
         name="Speak answers",
         description="Speak answers: read each answer aloud with the system voice. Off: later "

@@ -39,7 +39,22 @@ LISTEN_LINES = {
 }
 NEXT_QUESTION = "Starts on the next question"
 STOP_SPEECH_ICON = "PAUSE"
-IN_GUIDE = "The steps are in the guide above."
+STEPS_VIEWS = ("STEP", "LIST", "BOTH")
+STEPS_VIEW_ICONS = {"STEP": "FORWARD", "LIST": "LINENUMBERS_ON", "BOTH": "LONGDISPLAY"}
+_STEPS_VIEW_TIPS = {"STEP": "show one step at a time", "LIST": "show all steps as a list",
+                    "BOTH": "show the step card and the list"}
+
+
+def next_steps_view(mode):
+    """The mode after this one: Step, List, Both, then Step again."""
+    if mode not in STEPS_VIEWS:
+        return "LIST"
+    return STEPS_VIEWS[(STEPS_VIEWS.index(mode) + 1) % len(STEPS_VIEWS)]
+
+
+def steps_view_description(mode):
+    """The cycle button tooltip: it names the mode a click gives."""
+    return "Steps: " + _STEPS_VIEW_TIPS[next_steps_view(mode)]
 
 _MARKS = re.compile(r"\*\*|__|`")
 
@@ -292,26 +307,39 @@ def _step_rows(n, view, width, state="plain"):
 _NUMBERED = re.compile(r"^\s*(\d+)[.)]\s+(.*)$")
 
 
-def _answer_text_rows(text, width, icon):
-    """An answer: its head lines as text, its numbered lines as step rows."""
-    shown = strip_addon_block(text)
+def answer_steps(text):
+    """(head lines, [(n, step text)], tail lines) of an answer, without the
+    addon block. A line right under a step belongs to it; after a blank line
+    under the steps, the rest is tail text."""
     head, steps, tail = [], [], []
-    for line in shown.split("\n"):
+    gap = False
+    for line in strip_addon_block(text).split("\n"):
         m = _NUMBERED.match(line)
-        if m:
+        if m and not tail:
             steps.append([int(m.group(1)), m.group(2)])
-        elif steps and line.strip() and not tail:
-            steps[-1][1] += " " + line.strip()
-        elif steps:
-            if line.strip():
-                tail.append(line)
-        else:
+            gap = False
+        elif not steps:
             head.append(line)
+        elif not line.strip():
+            gap = True
+        elif gap or tail:
+            tail.append(line)
+        else:
+            steps[-1][1] += " " + line.strip()
+    return head, [(n, t) for n, t in steps], tail
+
+
+def _answer_text_rows(text, width, icon, with_steps=True):
+    """An answer: its head lines as text, its numbered lines as step rows
+    (left out when the steps box shows them)."""
+    head, steps, tail = answer_steps(text)
     if not steps:
-        return _text_rows(shown, width, icon)
-    out = _text_rows("\n".join(head).strip(), width, icon) if "".join(head).strip() else []
-    for n, step in steps:
-        out += _step_rows(n, step_view(step), width)
+        return _text_rows(strip_addon_block(text), width, icon)
+    head_text = "\n".join(head).strip()
+    out = _text_rows(head_text, width, icon) if head_text else []
+    if with_steps:
+        for n, step in steps:
+            out += _step_rows(n, step_view(step), width)
     if tail:
         out += _text_rows("\n".join(tail), width)
     return out
@@ -331,18 +359,40 @@ def older_messages(messages):
     return list(messages[:_newest_start(messages)])
 
 
-def _entry_rows(entry, width):
+def _entry_rows(entry, width, with_steps=True):
     rows = _answer_text_rows(entry.get("text", ""), width,
-                             ROLE_ICONS.get(entry.get("role"), "NONE"))
+                             ROLE_ICONS.get(entry.get("role"), "NONE"), with_steps)
     if entry.get("meta"):
         rows.append(("meta", entry["meta"]))
     return rows
 
 
-def answer_rows(messages, width, guide=None):
+def _newest_answers(messages):
+    if not messages:
+        return []
+    newest = messages[_newest_start(messages):]
+    return newest[1:] if newest[0].get("role") == "you" else newest
+
+
+def steps_entry(messages):
+    """The newest answer with 2 or more numbered steps, or None."""
+    for entry in reversed(_newest_answers(messages)):
+        if entry.get("role") == "copilot" and len(answer_steps(entry.get("text", ""))[1]) >= 2:
+            return entry
+    return None
+
+
+def step_count(messages):
+    """The number of steps of the newest answer with steps."""
+    entry = steps_entry(messages)
+    return len(answer_steps(entry.get("text", ""))[1]) if entry is not None else 0
+
+
+def answer_rows(messages, width, guide=None, owner=None):
     """The answer box: the newest question as a one-line head with Show me,
-    then the answers and errors after it. The answer that started the
-    running guide folds to one line: the guide shows its steps."""
+    then the answers and errors after it. The answer whose steps the steps
+    box shows (owner, or the answer of the running guide) keeps only its
+    head, tail and meta lines: no step shows twice."""
     if not messages:
         return []
     newest = messages[_newest_start(messages):]
@@ -353,13 +403,50 @@ def answer_rows(messages, width, guide=None):
                                        width), tab))
         newest = newest[1:]
     for entry in newest:
-        if guide is not None and entry.get("guide") and entry.get("guide") == guide.get("id"):
-            rows.append(("text", IN_GUIDE, ROLE_ICONS["copilot"]))
+        of_guide = (guide is not None and entry.get("guide")
+                    and entry.get("guide") == guide.get("id"))
+        if of_guide and not answer_steps(entry.get("text", ""))[1]:
+            # A guide answer without a numbered list: the guide shows its steps.
             if entry.get("meta"):
                 rows.append(("meta", entry["meta"]))
             continue
-        rows += _entry_rows(entry, width)
+        rows += _entry_rows(entry, width, with_steps=not (of_guide or entry is owner))
     return rows
+
+
+def _steps_box(title, items, index, mode, buttons, width):
+    """The steps box. items: [(text, highlight)]. Step: the current step
+    card, the buttons, the done steps as dim lines. List: every step, the
+    current one marked, then the buttons. Both: the card, the buttons, the
+    list. The cycle button ends the buttons row."""
+    total = len(items)
+    index = min(max(index, 0), total - 1)
+    mode = mode if mode in STEPS_VIEWS else "STEP"
+    out = [("guide", "{}/{} {}".format(index + 1, total, title))]
+    card = _step_rows(index + 1, step_view(*items[index]), width, "current")
+    listed = []
+    for i, (text, highlight) in enumerate(items):
+        state = "done" if i < index else ("marked" if i == index else "plain")
+        listed += _step_rows(i + 1, step_view(text, highlight), width, state)
+    row = ("buttons", buttons + [{"kind": "spacer"},
+                                 _button("copilot.steps_view_cycle", STEPS_VIEW_ICONS[mode])])
+    if mode == "STEP":
+        out += card + [row]
+        for n, (text, _) in enumerate(items[:index], start=1):
+            line = _one_line(" ".join(clean_text(text).split()), width - 6)
+            out.append(("step", {"n": n, "kind": "CHECKMARK", "caps": [], "text": line,
+                                 "state": "done"}))
+    elif mode == "LIST":
+        out += listed + [row]
+    else:
+        out += card + [row] + listed
+    return out
+
+
+def local_buttons(index, total):
+    """Back and Next for the steps of an answer without a guide."""
+    return [_button("copilot.step_move", "TRIA_LEFT", enabled=index > 0, props={"delta": -1}),
+            _button("copilot.step_next", "TRIA_RIGHT", enabled=index < total - 1)]
 
 
 def rows(view, width):
@@ -380,23 +467,24 @@ def rows(view, width):
         elif kind == "thinking":
             out.append(("line", "Thinking… {:.1f} s (#{})".format(value, request_id), "TIME"))
     guide = view.get("guide")
-    if guide is not None:
-        out.append(("guide", "{}/{} {}".format(guide["step"], guide["total"], guide["title"])))
-        steps = guide.get("steps") or []
-        index = guide["step"] - 1
-        # The next action first: the current step, then the buttons, then the
-        # done steps as one dim line each. Later steps are not shown.
-        if 0 <= index < len(steps):
-            step = steps[index]
-            out += _step_rows(guide["step"], step_view(step.get("text", ""),
-                                                       step.get("highlight")),
-                              width, "current")
-        out.append(("buttons", guide_buttons(guide)))
-        for n, step in enumerate(steps[:max(index, 0)], start=1):
-            text = _one_line(" ".join(clean_text(step.get("text", "")).split()), width - 6)
-            out.append(("step", {"n": n, "kind": "CHECKMARK", "caps": [], "text": text,
-                                 "state": "done"}))
-    out += answer_rows(view.get("messages") or [], width, guide)
+    mode = view.get("steps_view", "STEP")
+    messages = view.get("messages") or []
+    owner = None
+    if guide is not None and guide.get("steps"):
+        items = [(st.get("text", ""), st.get("highlight")) for st in guide["steps"]]
+        out += _steps_box(guide["title"], items, guide["step"] - 1, mode,
+                          guide_buttons(guide), width)
+    else:
+        owner = steps_entry(messages)
+        if owner is not None:
+            steps = answer_steps(owner.get("text", ""))[1]
+            question = next((m for m in reversed(messages) if m.get("role") == "you"), None)
+            title = clean_text(question.get("text", "")) if question else "Steps"
+            index = min(max(view.get("local_index", 0), 0), len(steps) - 1)
+            out += _steps_box(_one_line(title, max(width - 6, 10)),
+                              [(t, None) for _, t in steps], index, mode,
+                              local_buttons(index, len(steps)), width)
+    out += answer_rows(messages, width, guide, owner)
     return out
 
 

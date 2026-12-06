@@ -59,6 +59,7 @@ DEFAULTS = {
     "tts_voice": "",
     "tts_rate": 0,
     "listen_file": "",
+    "steps_view": "STEP",
     "anthropic_access": "AUTO",
     "openai_access": "AUTO",
     "claude_path": "",

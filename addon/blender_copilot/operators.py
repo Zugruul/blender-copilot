@@ -59,6 +59,7 @@ class _State:
     ask_sessions = {}  # ask id -> the session it went to (None: Settings)
     syncing = False  # True while the addon sets the drop-down itself
     session_items = []  # the drop-down items (Blender needs a kept reference)
+    local_step = {"key": None, "index": 0}  # the step of an answer without a guide
 
 
 LISTEN_LINES = pm.LISTEN_LINES
@@ -773,6 +774,66 @@ class COPILOT_OT_stop(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def local_index():
+    """The step of the newest answer with steps that the steps box shows
+    (0 for a new answer)."""
+    entry = pm.steps_entry(STATE.messages)
+    if entry is None or STATE.local_step.get("key") != id(entry):
+        return 0
+    return STATE.local_step.get("index", 0)
+
+
+def _move_local(delta):
+    entry = pm.steps_entry(STATE.messages)
+    if entry is None:
+        return
+    total = pm.step_count(STATE.messages)
+    index = min(max(local_index() + delta, 0), total - 1)
+    STATE.local_step = {"key": id(entry), "index": index}
+
+
+class COPILOT_OT_step_move(bpy.types.Operator):
+    """Go back one step of the answer"""
+
+    bl_idname = "copilot.step_move"
+    bl_label = "Step back"
+
+    delta: bpy.props.IntProperty(name="Steps", default=-1)
+
+    def execute(self, context):
+        _move_local(self.delta)
+        return {"FINISHED"}
+
+
+class COPILOT_OT_step_next(bpy.types.Operator):
+    """Go to the next step of the answer"""
+
+    bl_idname = "copilot.step_next"
+    bl_label = "Next step"
+
+    def execute(self, context):
+        _move_local(1)
+        return {"FINISHED"}
+
+
+class COPILOT_OT_steps_view_cycle(bpy.types.Operator):
+    """Steps: one step, all steps as a list, or both"""
+
+    bl_idname = "copilot.steps_view_cycle"
+    bl_label = "Steps view"
+
+    @classmethod
+    def description(cls, context, properties):
+        p = prefs.addon_prefs(context)
+        return pm.steps_view_description(getattr(p, "steps_view", "STEP"))
+
+    def execute(self, context):
+        p = prefs.addon_prefs(context)
+        if p is not None:
+            p.steps_view = pm.next_steps_view(getattr(p, "steps_view", "STEP"))
+        return {"FINISHED"}
+
+
 class COPILOT_OT_stop_speech(bpy.types.Operator):
     """Stop speaking now. Speak answers stays on for the next answers"""
 
@@ -1079,6 +1140,9 @@ CLASSES = [
     COPILOT_OT_new_chat,
     COPILOT_OT_stop,
     COPILOT_OT_stop_speech,
+    COPILOT_OT_step_move,
+    COPILOT_OT_step_next,
+    COPILOT_OT_steps_view_cycle,
     COPILOT_OT_clear_session,
     COPILOT_OT_new_session,
     COPILOT_OT_use_session,

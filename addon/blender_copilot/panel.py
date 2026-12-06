@@ -46,7 +46,9 @@ def _button(layout, item, p):
     sub = layout.row(align=True)
     sub.alert = item["alert"]
     sub.enabled = item["enabled"]
-    sub.operator(item["name"], text="", icon=item["icon"])
+    op = sub.operator(item["name"], text="", icon=item["icon"])
+    for name, value in (item.get("props") or {}).items():
+        setattr(op, name, value)
 
 
 def _draw_toolbar(layout, items, p):
@@ -73,6 +75,8 @@ def _draw_step(target, step):
     line = col.row(align=True)
     line.alignment = "LEFT"
     line.enabled = step["state"] != "done"
+    if step["state"] == "marked":
+        line.label(text="", icon="TRIA_RIGHT")
     if step["n"] is not None:
         line.label(text="{}.".format(step["n"]))
     if step["kind"]:
@@ -109,9 +113,7 @@ def _draw_rows(layout, rows, wm, p):
             target = box.column(align=True)
             target.label(text=row[1], icon="INFO")
         elif kind == "buttons":
-            line = box.row(align=True)
-            for item in row[1]:
-                _button(line, item, p)
+            _draw_toolbar(box, row[1], p)
             # The done steps come under the buttons, still in the guide box.
             target = box.column(align=True)
         elif kind == "head":
@@ -142,7 +144,9 @@ class VIEW3D_PT_copilot(bpy.types.Panel):
         p = prefs.addon_prefs(context)
         view = {"listen": state.listen, "guide": state.guide, "messages": state.messages,
                 "asks": _asks(state), "speak": p is not None,
-                "speaking": state.speak_id is not None or bool(state.speech)}
+                "speaking": state.speak_id is not None or bool(state.speech),
+                "steps_view": getattr(p, "steps_view", "STEP") if p is not None else "STEP",
+                "local_index": operators.local_index()}
         rows = pm.rows(view, panel_wrap_width(context))
         _draw_rows(self.layout, rows, context.window_manager, p)
 
