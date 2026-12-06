@@ -753,6 +753,41 @@ fn a_stopped_turn_is_stored_with_its_partial_text_and_is_seen() {
     assert!(last.contains("[stopped]"), "{last}");
 }
 
+#[test]
+fn a_stopped_codex_turn_is_stored_with_its_partial_text_and_is_seen() {
+    let fake = Fake::new(
+        "codex",
+        &["--mode", "slow_stream", "--deltas", "60", "--gap", "0.05"],
+    );
+    let s = Arc::new(no_key());
+    configure(&s, json!({"codex_path": fake.path, "openai_access": "cli"}));
+    let (tx, rx) = mpsc::channel();
+    let ask = |id, q| ask_line(id, q, "openai", "cli");
+    let j1 = job(dispatch(&s, &ask(1, "zzq list every option")));
+    let h = spawn_job(&s, j1, &tx);
+    let mut seen = Vec::new();
+    wait_for(&rx, &mut seen, |(i, v)| {
+        *i == 1 && v["type"] == "answer_delta"
+    });
+    reply(dispatch(&s, r#"{"type":"stop","id":20,"ask":1}"#));
+    wait_for(&rx, &mut seen, |(i, v)| *i == 1 && v["type"] == "answer");
+    h.join().unwrap();
+    let a = final_of(&seen, 1);
+    assert_eq!(a["stopped"], true, "{a}");
+    assert!(a["text"].as_str().unwrap().starts_with("part0"), "{a}");
+    assert_eq!(a["memory"]["turns"], 1, "{a}");
+    // The thread holds the stopped turn: no replay of it.
+    run(&s, &ask(2, "zzq next"));
+    let turns = fake.codex_turns();
+    assert!(!turns[1].contains("History:"), "{}", turns[1]);
+    // After a respawn the replay holds it, marked.
+    s.close_idle(Duration::ZERO);
+    run(&s, &ask(3, "zzq after"));
+    let last = fake.codex_turns().last().unwrap().clone();
+    assert!(last.contains("zzq list every option"), "{last}");
+    assert!(last.contains("[stopped]"), "{last}");
+}
+
 // -- Auto-compact ------------------------------------------------------------
 
 #[test]
